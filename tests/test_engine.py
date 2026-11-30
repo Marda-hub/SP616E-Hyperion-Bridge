@@ -27,6 +27,7 @@ from sp616e_bridge.engine import (
     _default_serial_factory,
 )
 from sp616e_bridge.logging_store import RingLogStore
+from sp616e_bridge.protocol import AmbiLedEncoder
 
 
 class FakeSerial:
@@ -494,5 +495,76 @@ def test_hardware_test_color_blackout_and_hot_reload_config() -> None:
         fake_sock.push(bytes([100, 200, 255] * 3))
         assert _wait_until(lambda: len(fake_serial.written) == 3)
         assert fake_serial.written[2] == bytes([50, 100, 128] * 3) + b"\xff"
+    finally:
+        engine.stop()
+
+
+def test_serial_timeout_skips_frame_without_closing_port() -> None:
+    fake_sock = FakeUdpSocket()
+    fake_serial = FakeSerial()
+    fake_serial.fail_on_write = serial.SerialTimeoutException("Write timeout")
+    fake_serial.fail_on_write_count = 0
+
+    cfg = _make_test_config(led_count=2, blackout_on_exit=False)
+    logs = RingLogStore()
+
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: fake_sock,
+        serial_factory=lambda _s: fake_serial,
+        wait_readable_fn=lambda s, _t: bool(s.queue) or (time.sleep(0.01) is not None),
+    )
+
+    try:
+        engine.start()
+        assert _wait_until(lambda: engine.get_stats().serial_connected is True)
+
+        fake_sock.push(bytes([10, 20, 30] * 2))
+        assert _wait_until(lambda: engine.get_stats().frames_skipped_busy >= 1)
+        assert fake_serial.closed is False
+        assert engine.get_stats().serial_connected is True
+
+        # Clear transient timeout error; next frame must write on same port handle
+        fake_serial.fail_on_write = None
+        fake_sock.push(bytes([40, 50, 60] * 2))
+        assert _wait_until(lambda: len(fake_serial.written) == 1)
+        assert fake_serial.written[0] == bytes([40, 50, 60] * 2) + b"\xff"
+    finally:
+        engine.stop()
+
+
+def test_hardware_frame_pacing_delivers_latest_burst_without_back_to_back_collision() -> None:
+    encoder_110 = AmbiLedEncoder(led_count=110)
+    interval = BridgeEngine._compute_min_frame_interval(encoder_110, 115200)
+    assert 0.032 <= interval <= 0.038
+
+    # Also verify pacing holds a rapid second frame briefly, then flushes it cleanly
+    fake_sock = FakeUdpSocket()
+    fake_serial = FakeSerial()
+    cfg = _make_test_config(led_count=110, idle_timeout=2.0, blackout_on_exit=False)
+    logs = RingLogStore()
+
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: fake_sock,
+        serial_factory=lambda _s: fake_serial,
+        wait_readable_fn=lambda s, _t: bool(s.queue) or (time.sleep(0.005) is not None),
+    )
+
+    try:
+        engine.start()
+        assert _wait_until(lambda: engine.get_stats().serial_connected is True)
+
+        f1 = bytes([1, 2, 3] * 110)
+        f2 = bytes([4, 5, 6] * 110)
+        fake_sock.push(f1)
+        assert _wait_until(lambda: len(fake_serial.written) == 1)
+
+        # Immediately push f2 while min_frame_interval (~34ms) has not elapsed yet
+        fake_sock.push(f2)
+        assert _wait_until(lambda: len(fake_serial.written) == 2, timeout=1.0)
+        assert fake_serial.written[1] == f2 + b"\xff"
     finally:
         engine.stop()

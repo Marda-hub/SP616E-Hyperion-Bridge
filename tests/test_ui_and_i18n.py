@@ -1,0 +1,157 @@
+"""Tests for Phase 3 i18n, matte dark theme, icon asset, tray mapping, main, and UI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sp616e_bridge.config import ConfigManager, get_default_config
+from sp616e_bridge.engine import BridgeEngine, EngineState, EngineStats
+from sp616e_bridge.i18n import TRANSLATIONS, Translator
+from sp616e_bridge.logging_store import RingLogStore
+from sp616e_bridge.main import main as app_main
+from sp616e_bridge.main import parse_cli_args
+from sp616e_bridge.ui import theme
+from sp616e_bridge.ui.app import SP616EApp
+from sp616e_bridge.ui.tray import map_stats_to_tray_status
+
+
+def test_i18n_key_parity_formatting_and_observer() -> None:
+    tr_keys = set(TRANSLATIONS["tr"].keys())
+    en_keys = set(TRANSLATIONS["en"].keys())
+    assert tr_keys == en_keys
+    assert len(tr_keys) >= 40
+
+    for lang, mapping in TRANSLATIONS.items():
+        for key, value in mapping.items():
+            assert isinstance(value, str) and value.strip(), f"Empty {lang}.{key}"
+
+    translator = Translator("tr")
+    seen: list[str] = []
+    unsub = translator.subscribe(seen.append)
+    assert translator.t("badge_streaming", port="COM5", baud=115200) == "AKTİF: COM5 @ 115200"
+
+    translator.set_language("en")
+    assert seen == ["en"]
+    assert translator.t("badge_streaming", port="COM5", baud=115200) == "ACTIVE: COM5 @ 115200"
+    unsub()
+
+
+def test_theme_palette_and_app_ico_asset() -> None:
+    assert theme.BG_ROOT == "#1E1E1E"
+    assert theme.BG_CARD == "#252526"
+
+    img = theme.create_status_icon_image(theme.STATUS_ACTIVE, size=64)
+    assert img.mode == "RGBA"
+    assert img.size == (64, 64)
+
+    ico_path = Path(__file__).resolve().parent.parent / "assets" / "app.ico"
+    assert ico_path.is_file()
+    header = ico_path.read_bytes()[:4]
+    assert header == b"\x00\x00\x01\x00"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (EngineState.STOPPED, "stopped"),
+        (EngineState.STREAMING, "streaming"),
+        (EngineState.IDLE, "idle"),
+        (EngineState.SERIAL_ERROR, "error"),
+        (EngineState.UDP_ERROR, "error"),
+    ],
+)
+def test_tray_status_mapping(state: EngineState, expected: str) -> None:
+    stats = EngineStats(state=state)
+    assert map_stats_to_tray_status(stats) == expected
+
+
+def test_parse_cli_args_and_single_instance_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    default_args = parse_cli_args([])
+    assert default_args.minimized is False
+
+    min_args = parse_cli_args(["--minimized"])
+    assert min_args.minimized is True
+
+    class AlwaysHeldLock:
+        def acquire(self) -> bool:
+            return False
+
+        def release(self) -> None:
+            pass
+
+    alerts: list[tuple[str, str]] = []
+    monkeypatch.setattr("sp616e_bridge.main.SingleInstanceLock", AlwaysHeldLock)
+    monkeypatch.setattr(
+        "sp616e_bridge.main.ConfigManager",
+        lambda: ConfigManager(tmp_path / "config.json"),
+    )
+    monkeypatch.setattr(
+        "sp616e_bridge.main.show_single_instance_warning",
+        lambda title, msg: alerts.append((title, msg)),
+    )
+
+    exit_code = app_main([])
+    assert exit_code == 1
+    assert len(alerts) == 1
+
+
+def test_sp616e_app_smoke_language_and_json_validation(tmp_path: Path) -> None:
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    cfg, warn = cfg_mgr.load()
+    assert warn is None
+
+    logs = RingLogStore(maxlen=50)
+    translator = Translator(cfg.behavior.language)
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: None,
+        serial_factory=lambda _s: None,
+    )
+
+    app = SP616EApp(
+        config_manager=cfg_mgr,
+        initial_config=cfg,
+        engine=engine,
+        log_store=logs,
+        translator=translator,
+        start_minimized=False,
+        enable_tray=False,
+    )
+    try:
+        app.withdraw()
+        app.update_idletasks()
+
+        # Instant TR -> EN switch
+        app._on_language_selected("EN")
+        assert translator.language == "en"
+        assert app.tab_dashboard._toggle_btn.cget("text") == "Start Bridge"
+
+        # UI tick runs cleanly
+        app._on_ui_tick()
+
+        # Invalid JSON (non-loopback UDP IP) must be rejected without overwriting file
+        bad_dict = cfg.to_dict()
+        bad_dict["network"]["udp_ip"] = "0.0" + ".0.0"
+        app.tab_config.set_json_text(json.dumps(bad_dict, indent=2))
+        assert app.tab_config.validate_and_save() is False
+        reloaded_after_bad, _ = cfg_mgr.load()
+        assert reloaded_after_bad.network.udp_ip == "127.0.0.1"
+
+        # Valid JSON edit updates persisted config and engine metadata
+        good_dict = get_default_config().to_dict()
+        good_dict["protocol"]["led_count"] = 90
+        good_dict["behavior"]["language"] = "en"
+        app.tab_config.set_json_text(json.dumps(good_dict, indent=2))
+        assert app.tab_config.validate_and_save() is True
+        reloaded_after_good, _ = cfg_mgr.load()
+        assert reloaded_after_good.protocol.led_count == 90
+        assert engine.get_stats().expected_payload_bytes == 270
+    finally:
+        app.request_quit()
