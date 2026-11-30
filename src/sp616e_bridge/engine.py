@@ -28,7 +28,7 @@ MAX_DRAIN_PACKETS: int = 256
 UDP_RECV_BUFFER_SIZE: int = 65536
 UDP_RECV_CHUNK: int = 4096
 SELECT_POLL_SECONDS: float = 0.25
-SERIAL_WRITE_TIMEOUT: float = 0.05
+SERIAL_WRITE_TIMEOUT: float = 0.25
 
 
 class EngineState(StrEnum):
@@ -307,6 +307,13 @@ class BridgeEngine:
             pass
 
     @staticmethod
+    def _compute_min_frame_interval(encoder: AmbiLedEncoder, baud_rate: int) -> float:
+        """Minimum spacing (wire TX + WS2812B latch guard) to prevent CH340/MCU saturation."""
+        wire_sec = (encoder.frame_bytes * 10.0) / max(9600, baud_rate)
+        ws2812_latch_guard = (encoder.led_count * 0.000030) + 0.002
+        return wire_sec + ws2812_latch_guard
+
+    @staticmethod
     def _write_serial_frame(ser: Any, frame: bytes) -> None:
         written = ser.write(frame)
         if written is not None and written != len(frame):
@@ -350,6 +357,10 @@ class BridgeEngine:
             return
 
         last_raw_data: bytes | None = None
+        pending_data: bytes | None = None
+        min_frame_interval: float = self._compute_min_frame_interval(
+            encoder, cfg.serial.baud_rate
+        )
         last_write_time: float = 0.0
         last_valid_packet_time: float = self._clock()
         leds_off: bool = False
@@ -398,10 +409,11 @@ class BridgeEngine:
                 window_bytes_written = 0
 
         def handle_serial_disconnect(err: Exception, rate_key: str) -> None:
-            nonlocal ser, stats, last_raw_data, next_reconnect_at, test_mode_active
+            nonlocal ser, stats, last_raw_data, pending_data, next_reconnect_at, test_mode_active
             self._close_serial_safely(ser)
             ser = None
             last_raw_data = None
+            pending_data = None
             test_mode_active = False
             now_err = self._clock()
             next_reconnect_at = now_err + cfg.timing.reconnect_interval
@@ -422,7 +434,8 @@ class BridgeEngine:
             self._publish_stats(stats)
 
         def process_commands(now_cmd: float) -> None:
-            nonlocal cfg, encoder, ser, stats, last_raw_data, last_write_time
+            nonlocal cfg, encoder, min_frame_interval, ser, stats
+            nonlocal last_raw_data, pending_data, last_write_time
             nonlocal leds_off, test_mode_active, test_hold_until
             self._wake_event.clear()
 
@@ -435,8 +448,12 @@ class BridgeEngine:
                 if cmd == "reload_config":
                     cfg = payload
                     encoder = AmbiLedEncoder.from_config(cfg.protocol)
+                    min_frame_interval = self._compute_min_frame_interval(
+                        encoder, cfg.serial.baud_rate
+                    )
                     set_current_thread_priority(cfg.behavior.high_priority)
                     last_raw_data = None
+                    pending_data = None
                     stats = replace(
                         stats,
                         expected_payload_bytes=encoder.expected_payload_bytes,
@@ -448,6 +465,7 @@ class BridgeEngine:
                 elif cmd == "clear_test":
                     test_mode_active = False
                     last_raw_data = None
+                    pending_data = None
                     stats = replace(stats, test_mode_active=False)
                     self._publish_stats(stats)
 
@@ -467,6 +485,7 @@ class BridgeEngine:
                         test_hold_until = now_cmd + hold_sec
                         leds_off = False
                         last_raw_data = None
+                        pending_data = None
                         last_write_time = now_cmd
                         stats = replace(
                             stats,
@@ -493,6 +512,7 @@ class BridgeEngine:
                         self._write_serial_frame(ser, frame)
                         leds_off = True
                         last_raw_data = None
+                        pending_data = None
                         last_write_time = now_cmd
                         if hold_sec > 0.0:
                             test_mode_active = True
@@ -529,6 +549,7 @@ class BridgeEngine:
                             # Discard any frames queued right before port opened.
                             self._drain_udp_socket(sock, encoder.expected_payload_bytes)
                             last_raw_data = None
+                            pending_data = None
                             last_valid_packet_time = self._clock()
                             leds_off = False
                             stats = replace(
@@ -565,6 +586,11 @@ class BridgeEngine:
 
                 # 2. Wait for incoming UDP packet via OS select
                 wait_timeout = 0.0 if self._wake_event.is_set() else SELECT_POLL_SECONDS
+                if pending_data is not None and not test_mode_active:
+                    rem_pace = max(
+                        0.0, (last_write_time + min_frame_interval) - self._clock()
+                    )
+                    wait_timeout = min(wait_timeout, rem_pace)
                 ready = self._wait_readable(sock, wait_timeout)
                 now = self._clock()
                 process_commands(now)
@@ -585,7 +611,9 @@ class BridgeEngine:
                     latest_data, valid_cnt, mismatch_cnt, last_mismatch_len = (
                         self._drain_udp_socket(sock, encoder.expected_payload_bytes)
                     )
-                    if valid_cnt > 0:
+                    if valid_cnt > 0 and latest_data is not None:
+                        pending_data = latest_data
+                        last_valid_packet_time = now
                         window_udp_valid += valid_cnt
                         stats = replace(
                             stats,
@@ -610,14 +638,13 @@ class BridgeEngine:
 
                 # 4. If hardware test mode is active, keep test color until hold expires
                 if test_mode_active:
-                    if latest_data is not None:
-                        last_valid_packet_time = now
+                    pending_data = None
                     flush_rolling_metrics(now)
                     self._publish_stats(stats)
                     continue
 
                 # 5. Unconditional Idle Watchdog (Fix #3 & Fix #5)
-                if latest_data is None:
+                if pending_data is None:
                     if (
                         not leds_off
                         and (now - last_valid_packet_time) >= cfg.timing.idle_timeout
@@ -645,11 +672,18 @@ class BridgeEngine:
                         self._publish_stats(stats)
                     continue
 
-                last_valid_packet_time = now
+                # 5b. Hardware UART + WS2812B latch pacing guard
+                if (now - last_write_time) < min_frame_interval:
+                    flush_rolling_metrics(now)
+                    self._publish_stats(stats)
+                    continue
+
+                candidate = pending_data
+                pending_data = None
 
                 # 6. Duplicate Frame Filtering + Keep-Alive
                 if (
-                    latest_data == last_raw_data
+                    candidate == last_raw_data
                     and not leds_off
                     and (now - last_write_time) < cfg.timing.keepalive_interval
                 ):
@@ -680,9 +714,9 @@ class BridgeEngine:
 
                 # 8. Encode AmbiLed frame and write to serial port
                 try:
-                    frame = encoder.encode_payload(latest_data)
+                    frame = encoder.encode_payload(candidate)
                     self._write_serial_frame(ser, frame)
-                    last_raw_data = latest_data
+                    last_raw_data = candidate
                     last_write_time = now
                     leds_off = False
                     window_serial_writes += 1
@@ -693,6 +727,18 @@ class BridgeEngine:
                         frames_written=stats.frames_written + 1,
                         leds_off=False,
                         last_error=None,
+                    )
+                    flush_rolling_metrics(now)
+                    self._publish_stats(stats)
+                except serial.SerialTimeoutException:
+                    self._log_store.warning(
+                        f"Serial write timeout on {cfg.serial.com_port}; skipping frame.",
+                        rate_limit_key="serial_write_timeout",
+                        min_interval_sec=5.0,
+                    )
+                    stats = replace(
+                        stats,
+                        frames_skipped_busy=stats.frames_skipped_busy + 1,
                     )
                     flush_rolling_metrics(now)
                     self._publish_stats(stats)
