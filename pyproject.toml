@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sp616e-bridge"
+version = "1.0.0"
+description = "Offline, low-latency Hyperion.NG udpraw to SP616E (AmbiLed) USB serial bridge for Windows 11."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "customtkinter==5.2.2",
+    "pyserial==3.5",
+    "pystray==0.19.5",
+    "Pillow==11.1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
