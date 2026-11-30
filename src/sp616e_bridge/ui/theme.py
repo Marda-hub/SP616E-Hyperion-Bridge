@@ -29,10 +29,10 @@ WARN_BANNER_BG: str = "#2D2618"
 FONT_UI: str = "Segoe UI"
 FONT_MONO: str = "Consolas"
 
-WINDOW_WIDTH: int = 580
-WINDOW_HEIGHT: int = 680
-MIN_WIDTH: int = 540
-MIN_HEIGHT: int = 640
+WINDOW_WIDTH: int = 620
+WINDOW_HEIGHT: int = 700
+MIN_WIDTH: int = 580
+MIN_HEIGHT: int = 650
 
 
 def create_status_icon_image(indicator_hex: str, size: int = 64) -> Image.Image:

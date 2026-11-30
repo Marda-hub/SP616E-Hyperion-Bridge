@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import queue
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
 import customtkinter as ctk
 
 from .. import APP_NAME, APP_VERSION
-from ..config import AppConfig, ConfigManager
+from ..config import AmbientConfig, AppConfig, ConfigManager
 from ..engine import BridgeEngine, EngineState, EngineStats
 from ..i18n import Translator
 from ..logging_store import RingLogStore
 from . import theme
+from .tab_ambient import AmbientTab, hex_to_rgb
 from .tab_config import ConfigTab
 from .tab_dashboard import DashboardTab
 from .tab_logs import LogsTab
@@ -129,11 +131,12 @@ class SP616EApp(ctk.CTk):
         # 2. Matte Tab Switcher Bar
         tab_bar = ctk.CTkFrame(self, fg_color=theme.BG_ROOT, corner_radius=0)
         tab_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(10, 6))
-        for col in range(3):
+        for col in range(4):
             tab_bar.grid_columnconfigure(col, weight=1)
 
         self._tab_buttons: dict[str, ctk.CTkButton] = {}
-        for idx, name in enumerate(("dashboard", "config", "logs")):
+        tab_names = ("dashboard", "ambient", "config", "logs")
+        for idx, name in enumerate(tab_names):
             btn = ctk.CTkButton(
                 tab_bar,
                 text="",
@@ -144,7 +147,7 @@ class SP616EApp(ctk.CTk):
                 border_color=theme.BORDER,
                 command=lambda n=name: self.select_tab(n),
             )
-            padx = (0, 4) if idx == 0 else ((4, 0) if idx == 2 else (4, 4))
+            padx = (0, 4) if idx == 0 else ((4, 0) if idx == len(tab_names) - 1 else (4, 4))
             btn.grid(row=0, column=idx, sticky="ew", padx=padx)
             self._tab_buttons[name] = btn
 
@@ -162,6 +165,14 @@ class SP616EApp(ctk.CTk):
             on_blackout=lambda: self._engine.send_blackout(hold_seconds=0.0),
             on_resume_stream=self._engine.clear_test_mode,
         )
+        self.tab_ambient = AmbientTab(
+            self._content,
+            self._t,
+            self._config.ambient,
+            on_apply_static_color=self.apply_static_ambient_color,
+            on_static_blackout=self.apply_static_blackout,
+            on_resume_live=self.resume_live_stream,
+        )
         self.tab_config = ConfigTab(
             self._content,
             self._t,
@@ -174,6 +185,7 @@ class SP616EApp(ctk.CTk):
 
         self._tabs = {
             "dashboard": self.tab_dashboard,
+            "ambient": self.tab_ambient,
             "config": self.tab_config,
             "logs": self.tab_logs,
         }
@@ -186,8 +198,14 @@ class SP616EApp(ctk.CTk):
                 post_ui_action=self.post_ui_action,
                 on_toggle_window=self.toggle_window_visibility,
                 on_toggle_bridge=self.toggle_bridge,
-                on_blackout=lambda: self._engine.send_blackout(hold_seconds=0.0),
+                on_blackout=self.apply_static_blackout,
                 on_quit=self.request_quit,
+                on_static_last=lambda: self.apply_static_ambient_color(
+                    self._config.ambient.hex_color,
+                    self._config.ambient.brightness,
+                    False,
+                ),
+                on_resume_live=self.resume_live_stream,
             )
             self._tray.start()
 
@@ -232,39 +250,26 @@ class SP616EApp(ctk.CTk):
         if lang == self._t.language:
             return
         self._t.set_language(lang)
-        # Update persisted language cleanly while preserving other config values
-        updated_dict = self._config.to_dict()
-        updated_dict["behavior"]["language"] = lang
         try:
-            saved = self._config_manager.save_from_json(
-                AppConfig(
-                    schema_version=self._config.schema_version,
-                    network=self._config.network,
-                    serial=self._config.serial,
-                    protocol=self._config.protocol,
-                    timing=self._config.timing,
-                    behavior=type(self._config.behavior)(
-                        auto_connect=self._config.behavior.auto_connect,
-                        minimize_to_tray=self._config.behavior.minimize_to_tray,
-                        start_with_windows=self._config.behavior.start_with_windows,
-                        blackout_on_exit=self._config.behavior.blackout_on_exit,
-                        high_priority=self._config.behavior.high_priority,
-                        language=lang,
-                    ),
-                ).to_json()
+            updated_cfg = replace(
+                self._config,
+                behavior=replace(self._config.behavior, language=lang),
             )
-            self._config = saved
-            self._engine.update_config(saved)
-            self.tab_config.load_config_into_ui(saved)
+            self._config_manager.save(updated_cfg)
+            self._config = updated_cfg
+            self._engine.update_config(updated_cfg)
+            self.tab_config.load_config_into_ui(updated_cfg)
         except Exception:
             pass
         self._retranslate_all()
 
     def _retranslate_all(self) -> None:
         self._tab_buttons["dashboard"].configure(text=self._t.t("tab_dashboard"))
+        self._tab_buttons["ambient"].configure(text=self._t.t("tab_ambient"))
         self._tab_buttons["config"].configure(text=self._t.t("tab_config"))
         self._tab_buttons["logs"].configure(text=self._t.t("tab_logs"))
         self.tab_dashboard.retranslate()
+        self.tab_ambient.retranslate()
         self.tab_config.retranslate()
         self.tab_logs.retranslate()
         self._update_badge(self._engine.get_stats())
@@ -278,6 +283,8 @@ class SP616EApp(ctk.CTk):
             return self._t.t("badge_udp_error", udp_port=stats.udp_port), theme.STATUS_ERROR
         if stats.state == EngineState.SERIAL_ERROR:
             return self._t.t("badge_serial_error", port=stats.com_port), theme.STATUS_ERROR
+        if stats.static_mode_active:
+            return self._t.t("badge_static", port=stats.com_port), theme.STATUS_IDLE
         if stats.state == EngineState.STREAMING:
             return (
                 self._t.t("badge_streaming", port=stats.com_port, baud=stats.baud_rate),
@@ -308,6 +315,7 @@ class SP616EApp(ctk.CTk):
         stats = self._engine.get_stats()
         badge_text = self._update_badge(stats)
         self.tab_dashboard.update_stats(stats, self._config)
+        self.tab_ambient.update_stats(stats)
         self.tab_logs.refresh_if_needed()
         if self._tray is not None:
             self._tray.update_from_stats(stats, badge_text)
@@ -323,18 +331,52 @@ class SP616EApp(ctk.CTk):
         stats = self._engine.get_stats()
         badge_text = self._update_badge(stats)
         self.tab_dashboard.update_stats(stats, self._config)
+        self.tab_ambient.update_stats(stats)
         if self._tray is not None:
             self._tray.update_from_stats(stats, badge_text)
+
+    def apply_static_ambient_color(
+        self, hex_color: str, brightness: int, persist: bool = True
+    ) -> None:
+        """Apply an indefinite solid ambient color and optionally save preference."""
+        if not self._engine.is_running:
+            self._engine.start()
+        r, g, b = hex_to_rgb(hex_color)
+        self._engine.set_static_color(r, g, b, brightness)
+        if persist:
+            updated = replace(
+                self._config,
+                ambient=AmbientConfig(hex_color=hex_color.upper(), brightness=brightness),
+            )
+            try:
+                self._config_manager.save(updated)
+                self._config = updated
+                self.tab_config.load_config_into_ui(updated)
+            except Exception:
+                pass
+
+    def apply_static_blackout(self) -> None:
+        """Turn off LEDs indefinitely until user resumes live stream or picks a color."""
+        if not self._engine.is_running:
+            self._engine.start()
+        self._engine.set_static_blackout()
+
+    def resume_live_stream(self) -> None:
+        """Return from static/test color lock back to live Hyperion.NG streaming."""
+        self._engine.clear_test_mode()
 
     def apply_saved_config(self, new_config: AppConfig) -> None:
         """Apply newly saved configuration to the active engine and UI."""
         self._config = new_config
+        self.tab_ambient.load_ambient_config(new_config.ambient)
         if new_config.behavior.language != self._t.language:
             self._t.set_language(new_config.behavior.language)
             self._lang_switch.set(new_config.behavior.language.upper())
             self._retranslate_all()
         self._engine.update_config(new_config)
-        self.tab_dashboard.update_stats(self._engine.get_stats(), self._config)
+        stats = self._engine.get_stats()
+        self.tab_dashboard.update_stats(stats, self._config)
+        self.tab_ambient.update_stats(stats)
 
     def toggle_window_visibility(self) -> None:
         """Restore window from tray or hide it to tray."""

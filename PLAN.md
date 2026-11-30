@@ -402,7 +402,7 @@ Proje önce **Private** depoda geliştirilip test edilecek, ardından aşağıda
 
 ---
 
-## 8. Uygulama Geliştirme Fazları (Faz 1 -> Faz 4)
+## 8. Uygulama Geliştirme Fazları (Faz 1 -> Faz 5)
 
 ### Faz 1: Proje İskeleti, Güvenli Yapılandırma ve Protokol Çekirdeği
 * **Hedef:** Donanımdan bağımsız çekirdek katmanları, yapılandırma doğrulayıcısını ve statik güvenlik kapısını kurmak.
@@ -439,3 +439,15 @@ Proje önce **Private** depoda geliştirilip test edilecek, ardından aşağıda
   3. `README.md` (kurulum + Hyperion.NG ayarları + kaynak koddan derleme + SHA-256 doğrulama), `LICENSE` ve `SECURITY.md` dosyalarını hazırlamak.
   4. Bölüm 7.4'teki **Private -> Public Kontrol Listesi**ni baştan sona uygulayıp repoyu Public'e almak.
 * **Çıkış Kriteri (DoD):** GitHub Actions yeşil geçer, üretilen `.exe` ve `SHA256SUMS.txt` doğrulanır, repo Public yayına hazır olur.
+
+### Faz 5: Sabit Renk ve Ambiyans Aydınlatma Modu (Static Color & Ambient Lighting)
+* **Hedef:** Hyperion.NG kapalıyken (veya canlı akışı geçici olarak duraklatıp) kullanıcının Kelvin tabanlı ambiyans ışıklarını, klasik sabit renkleri veya özel renk seçiciyi kullanarak LED'leri süresiz kontrol edebilmesi.
+* **Yapılacaklar:**
+  1. Yeni **`Sabit & Ambiyans` (`Ambient & Colors`)** sekmesi eklemek:
+     * Yan yana iki ayrı hazır seçim kartı:
+       - **Ambiyans Işıkları (Kelvin):** `Kehribar (1800K)`, `Sinema Loş (2200K)`, `Sıcak Beyaz (2700K)`, `Yumuşak Beyaz (3200K)`, `Doğal Beyaz (4000K)`, `Gün Işığı (5500K)`, `Soğuk Beyaz (6500K)`.
+       - **Klasik Sabit Renkler:** `Kırmızı`, `Yeşil`, `Mavi`, `Turkuaz`, `Pembe`, `Turuncu`, `Mor`.
+     * **Özel Renk Seçici & Parlaklık:** Canlı renk önizleme kutusu, `#RRGGBB` Hex girişi, Windows renk paleti (`Renk Paleti Aç...`), `R / G / B` (`0..255`) ve `Ambiyans Parlaklığı (%5..%100)` kaydırıcıları.
+  2. `BridgeEngine` içinde süresiz sabit aydınlatma / sabit kapatma kilidi (`set_static_color`, `set_static_blackout`, `clear_test_mode`), `keepalive_interval` ile periyodik tazeleme, yeniden bağlanmada otomatik geri yükleme ve tek tıkla **"Hyperion Canlı Akışına Dön"** geçişi.
+  3. Sistem Tepsisi (Tray) menüsüne *"Sabit Işık (Son Renk)"* ve *"Canlı Akışa Dön"* kısayolları; son seçilen renk ve parlaklığın `config.json` (`ambient` bölümü) altında geriye dönük uyumlu, katı şema doğrulamalı saklanması.
+* **Çıkış Kriteri (DoD):** Hyperion açık veya kapalı fark etmeksizin seçilen renk `brightness_limit` korumasıyla süresiz yanar, TR/EN çevirileri ve birim testleri %100 geçer.

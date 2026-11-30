@@ -29,6 +29,11 @@ UDP_RECV_BUFFER_SIZE: int = 65536
 UDP_RECV_CHUNK: int = 4096
 SELECT_POLL_SECONDS: float = 0.25
 SERIAL_WRITE_TIMEOUT: float = 0.25
+STATIC_LED_GAMMA: float = 2.2
+_GAMMA_LUT: tuple[int, ...] = tuple(
+    min(255, max(0, int(round(((i / 255.0) ** STATIC_LED_GAMMA) * 255.0))))
+    for i in range(256)
+)
 
 
 class EngineState(StrEnum):
@@ -63,6 +68,8 @@ class EngineStats:
     serial_connected: bool = False
     leds_off: bool = False
     test_mode_active: bool = False
+    static_mode_active: bool = False
+    static_rgb: tuple[int, int, int] | None = None
     last_error: str | None = None
 
 
@@ -232,8 +239,34 @@ class BridgeEngine:
         self._wake_event.set()
 
     def clear_test_mode(self) -> None:
-        """Cancel active hardware test hold so live Hyperion frames resume immediately."""
+        """Cancel active hardware test or static ambient lock so live UDP resumes."""
         self._cmd_queue.put(("clear_test", None))
+        self._wake_event.set()
+
+    def set_static_color(
+        self, r: int, g: int, b: int, brightness_pct: int = 100
+    ) -> None:
+        """Lock all LEDs to a solid color indefinitely with periodic keep-alive."""
+        for name, val in (("r", r), ("g", g), ("b", b)):
+            if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 255):
+                raise ValueError(f"{name} must be an integer between 0 and 255")
+        if (
+            isinstance(brightness_pct, bool)
+            or not isinstance(brightness_pct, int)
+            or not (5 <= brightness_pct <= 100)
+        ):
+            raise ValueError("brightness_pct must be an integer between 5 and 100")
+
+        scale = brightness_pct / 100.0
+        sr = min(255, max(0, int(round(_GAMMA_LUT[r] * scale))))
+        sg = min(255, max(0, int(round(_GAMMA_LUT[g] * scale))))
+        sb = min(255, max(0, int(round(_GAMMA_LUT[b] * scale))))
+        self._cmd_queue.put(("static_color", (sr, sg, sb)))
+        self._wake_event.set()
+
+    def set_static_blackout(self) -> None:
+        """Lock all LEDs off indefinitely until resumed or another color is chosen."""
+        self._cmd_queue.put(("static_blackout", None))
         self._wake_event.set()
 
     def update_config(self, new_config: AppConfig) -> None:
@@ -367,6 +400,8 @@ class BridgeEngine:
         next_reconnect_at: float = 0.0
         test_mode_active: bool = False
         test_hold_until: float = 0.0
+        static_mode_active: bool = False
+        static_rgb: tuple[int, int, int] | None = None
 
         window_start: float = self._clock()
         window_udp_valid: int = 0
@@ -435,8 +470,9 @@ class BridgeEngine:
 
         def process_commands(now_cmd: float) -> None:
             nonlocal cfg, encoder, min_frame_interval, ser, stats
-            nonlocal last_raw_data, pending_data, last_write_time
+            nonlocal last_raw_data, pending_data, last_write_time, last_valid_packet_time
             nonlocal leds_off, test_mode_active, test_hold_until
+            nonlocal static_mode_active, static_rgb
             self._wake_event.clear()
 
             while not self._cmd_queue.empty():
@@ -464,13 +500,121 @@ class BridgeEngine:
 
                 elif cmd == "clear_test":
                     test_mode_active = False
+                    static_mode_active = False
+                    static_rgb = None
                     last_raw_data = None
                     pending_data = None
-                    stats = replace(stats, test_mode_active=False)
+                    last_valid_packet_time = now_cmd
+                    stats = replace(
+                        stats,
+                        test_mode_active=False,
+                        static_mode_active=False,
+                        static_rgb=None,
+                    )
                     self._publish_stats(stats)
+
+                elif cmd == "static_color":
+                    sr, sg, sb = payload
+                    static_mode_active = True
+                    static_rgb = (sr, sg, sb)
+                    test_mode_active = False
+                    last_raw_data = None
+                    pending_data = None
+                    is_black = sr == 0 and sg == 0 and sb == 0
+                    leds_off = is_black
+                    if ser is not None and getattr(ser, "is_open", False):
+                        try:
+                            frame = (
+                                encoder.build_black_frame()
+                                if is_black
+                                else encoder.build_solid_frame(sr, sg, sb)
+                            )
+                            self._write_serial_frame(ser, frame)
+                            last_write_time = now_cmd
+                            flush_rolling_metrics(now_cmd, force_zero=True)
+                            stats = replace(
+                                stats,
+                                frames_written=stats.frames_written + 1,
+                                leds_off=is_black,
+                                test_mode_active=False,
+                                static_mode_active=True,
+                                static_rgb=static_rgb,
+                                state=EngineState.IDLE,
+                            )
+                            self._publish_stats(stats)
+                        except serial.SerialTimeoutException:
+                            stats = replace(
+                                stats,
+                                frames_skipped_busy=stats.frames_skipped_busy + 1,
+                                leds_off=is_black,
+                                test_mode_active=False,
+                                static_mode_active=True,
+                                static_rgb=static_rgb,
+                                state=EngineState.IDLE,
+                            )
+                            self._publish_stats(stats)
+                        except (serial.SerialException, OSError) as exc:
+                            handle_serial_disconnect(exc, "serial_write_static")
+                    else:
+                        stats = replace(
+                            stats,
+                            leds_off=is_black,
+                            test_mode_active=False,
+                            static_mode_active=True,
+                            static_rgb=static_rgb,
+                        )
+                        self._publish_stats(stats)
+
+                elif cmd == "static_blackout":
+                    static_mode_active = True
+                    static_rgb = (0, 0, 0)
+                    test_mode_active = False
+                    last_raw_data = None
+                    pending_data = None
+                    leds_off = True
+                    if ser is not None and getattr(ser, "is_open", False):
+                        try:
+                            self._write_serial_frame(ser, encoder.build_black_frame())
+                            last_write_time = now_cmd
+                            flush_rolling_metrics(now_cmd, force_zero=True)
+                            stats = replace(
+                                stats,
+                                frames_written=stats.frames_written + 1,
+                                leds_off=True,
+                                test_mode_active=False,
+                                static_mode_active=True,
+                                static_rgb=(0, 0, 0),
+                                state=EngineState.IDLE,
+                            )
+                            self._log_store.info("Static blackout lock enabled.")
+                            self._publish_stats(stats)
+                        except serial.SerialTimeoutException:
+                            stats = replace(
+                                stats,
+                                frames_skipped_busy=stats.frames_skipped_busy + 1,
+                                leds_off=True,
+                                test_mode_active=False,
+                                static_mode_active=True,
+                                static_rgb=(0, 0, 0),
+                                state=EngineState.IDLE,
+                            )
+                            self._publish_stats(stats)
+                        except (serial.SerialException, OSError) as exc:
+                            handle_serial_disconnect(exc, "serial_write_static_off")
+                    else:
+                        stats = replace(
+                            stats,
+                            leds_off=True,
+                            test_mode_active=False,
+                            static_mode_active=True,
+                            static_rgb=(0, 0, 0),
+                        )
+                        self._publish_stats(stats)
 
                 elif cmd == "test_color":
                     r, g, b, hold_sec = payload
+                    static_mode_active = False
+                    static_rgb = None
                     if ser is None or not getattr(ser, "is_open", False):
                         self._log_store.warning(
                             f"Cannot run LED test: {cfg.serial.com_port} is not connected.",
@@ -492,6 +636,8 @@ class BridgeEngine:
                             frames_written=stats.frames_written + 1,
                             leds_off=False,
                             test_mode_active=True,
+                            static_mode_active=False,
+                            static_rgb=None,
                         )
                         self._log_store.info(f"Hardware LED test active: RGB({r},{g},{b}).")
                         self._publish_stats(stats)
@@ -500,6 +646,8 @@ class BridgeEngine:
 
                 elif cmd == "blackout":
                     hold_sec = payload
+                    static_mode_active = False
+                    static_rgb = None
                     if ser is None or not getattr(ser, "is_open", False):
                         self._log_store.warning(
                             f"Cannot send blackout: {cfg.serial.com_port} is not connected.",
@@ -524,6 +672,8 @@ class BridgeEngine:
                             frames_written=stats.frames_written + 1,
                             leds_off=True,
                             test_mode_active=test_mode_active,
+                            static_mode_active=False,
+                            static_rgb=None,
                             state=EngineState.IDLE,
                         )
                         self._log_store.info("Manual blackout frame sent.")
@@ -552,12 +702,25 @@ class BridgeEngine:
                             pending_data = None
                             last_valid_packet_time = self._clock()
                             leds_off = False
+                            if static_mode_active and static_rgb is not None:
+                                sr, sg, sb = static_rgb
+                                is_black = sr == 0 and sg == 0 and sb == 0
+                                frame = (
+                                    encoder.build_black_frame()
+                                    if is_black
+                                    else encoder.build_solid_frame(sr, sg, sb)
+                                )
+                                self._write_serial_frame(ser, frame)
+                                last_write_time = self._clock()
+                                leds_off = is_black
                             stats = replace(
                                 stats,
                                 state=EngineState.IDLE,
                                 serial_connected=True,
                                 last_error=None,
-                                leds_off=False,
+                                leds_off=leds_off,
+                                static_mode_active=static_mode_active,
+                                static_rgb=static_rgb,
                             )
                             self._log_store.info(
                                 f"Connected to {cfg.serial.com_port} @ {cfg.serial.baud_rate} baud."
@@ -636,10 +799,43 @@ class BridgeEngine:
                             ),
                         )
 
-                # 4. If hardware test mode is active, keep test color until hold expires
+                # 4. Keep active test color or indefinite static ambient mode
                 if test_mode_active:
                     pending_data = None
                     flush_rolling_metrics(now)
+                    self._publish_stats(stats)
+                    continue
+
+                if static_mode_active and static_rgb is not None:
+                    pending_data = None
+                    refresh_interval = max(cfg.timing.keepalive_interval, min_frame_interval)
+                    if (now - last_write_time) >= refresh_interval:
+                        sr, sg, sb = static_rgb
+                        is_black = sr == 0 and sg == 0 and sb == 0
+                        try:
+                            frame = (
+                                encoder.build_black_frame()
+                                if is_black
+                                else encoder.build_solid_frame(sr, sg, sb)
+                            )
+                            self._write_serial_frame(ser, frame)
+                            last_write_time = now
+                            stats = replace(
+                                stats,
+                                frames_written=stats.frames_written + 1,
+                                leds_off=is_black,
+                                static_mode_active=True,
+                                static_rgb=static_rgb,
+                            )
+                        except serial.SerialTimeoutException:
+                            stats = replace(
+                                stats,
+                                frames_skipped_busy=stats.frames_skipped_busy + 1,
+                            )
+                        except (serial.SerialException, OSError) as exc:
+                            handle_serial_disconnect(exc, "serial_write_static_keepalive")
+                            continue
+                    flush_rolling_metrics(now, force_zero=True)
                     self._publish_stats(stats)
                     continue
 
@@ -772,6 +968,8 @@ class BridgeEngine:
                     bytes_per_sec=0.0,
                     serial_load_pct=0.0,
                     test_mode_active=False,
+                    static_mode_active=False,
+                    static_rgb=None,
                 )
             )
             self._log_store.info("Bridge engine stopped.")

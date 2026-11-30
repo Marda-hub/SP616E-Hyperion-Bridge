@@ -333,7 +333,7 @@ class DashboardTab(ctk.CTkFrame):
         ):
             btn.configure(state=test_btn_state)
 
-        if stats.test_mode_active:
+        if stats.test_mode_active or stats.static_mode_active:
             self._test_active_bar.grid(
                 row=2, column=0, columnspan=5, sticky="ew", padx=12, pady=(0, 10)
             )
