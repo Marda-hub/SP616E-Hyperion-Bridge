@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 import tkinter as tk
 from tkinter import messagebox
@@ -47,6 +48,11 @@ def show_single_instance_warning(title: str, message: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Launch SP616E Bridge with single-instance lock and safe cleanup."""
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
+
     args = parse_cli_args(argv)
     lock = SingleInstanceLock()
     if not lock.acquire():

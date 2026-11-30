@@ -1,0 +1,107 @@
+name: Build & Release SP616E Bridge
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-security:
+    name: Unit Tests & Static Security Gate
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run pytest (unit, engine, UI & AST security checks)
+        shell: pwsh
+        run: pytest -v
+
+  build-exe:
+    name: Build Windows Single-File EXE
+    needs: test-and-security
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Build single-file executable with PyInstaller
+        shell: pwsh
+        run: pyinstaller --clean --noconfirm SP616EBridge.spec
+
+      - name: Smoke-test packaged executable (--version)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\SP616EBridge.exe" -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Write-Error "SP616EBridge.exe --version exited with code $($p.ExitCode)"
+            exit $p.ExitCode
+          }
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path "dist\SP616EBridge.exe" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "dist\SHA256SUMS.txt" -Value "$hash  SP616EBridge.exe" -NoNewline
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SP616EBridge-win64
+          path: |
+            dist/SP616EBridge.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/SP616EBridge.exe"
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag dist\SP616EBridge.exe dist\SHA256SUMS.txt `
+            --title "SP616E Bridge $tag" `
+            --generate-notes

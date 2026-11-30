@@ -52,7 +52,11 @@ FORBIDDEN_BIND_LITERALS: frozenset[str] = frozenset({"0.0.0.0", "::"})
 
 
 def _get_src_python_files() -> list[Path]:
-    return sorted(SRC_ROOT.rglob("*.py"))
+    files = sorted(SRC_ROOT.rglob("*.py"))
+    runner = PROJECT_ROOT / "src" / "run_bridge.py"
+    if runner.exists():
+        files.append(runner)
+    return files
 
 
 def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
@@ -105,8 +109,21 @@ def test_no_personal_local_paths_in_project_files() -> None:
     )
     files_to_scan: list[Path] = []
     files_to_scan.extend(SRC_ROOT.rglob("*.py"))
+    runner = PROJECT_ROOT / "src" / "run_bridge.py"
+    if runner.exists():
+        files_to_scan.append(runner)
     files_to_scan.extend((PROJECT_ROOT / "tests").rglob("*.py"))
-    for name in ("PLAN.md", "pyproject.toml", "requirements.txt", "requirements-dev.txt"):
+    for name in (
+        "PLAN.md",
+        "README.md",
+        "SECURITY.md",
+        "LICENSE",
+        "SP616EBridge.spec",
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        ".github/workflows/build-release.yml",
+    ):
         candidate = PROJECT_ROOT / name
         if candidate.exists():
             files_to_scan.append(candidate)
