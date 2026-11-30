@@ -17,6 +17,7 @@ MAX_CONFIG_BYTES: int = 16_384
 LOCKED_UDP_IP: str = "127.0.0.1"
 COM_PORT_PATTERN: re.Pattern[str] = re.compile(r"^COM([1-9][0-9]{0,2})$")
 HEADER_HEX_PATTERN: re.Pattern[str] = re.compile(r"^([0-9A-Fa-f]{2}){0,16}$")
+HEX_COLOR_PATTERN: re.Pattern[str] = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 ALLOWED_BAUD_RATES: frozenset[int] = frozenset(
     {9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 921600}
@@ -35,6 +36,8 @@ ALLOWED_LANGUAGES: tuple[str, ...] = ("tr", "en")
 _ROOT_KEYS: frozenset[str] = frozenset(
     {"schema_version", "network", "serial", "protocol", "timing", "behavior"}
 )
+_OPTIONAL_ROOT_KEYS: frozenset[str] = frozenset({"ambient"})
+_AMBIENT_KEYS: frozenset[str] = frozenset({"hex_color", "brightness"})
 _NETWORK_KEYS: frozenset[str] = frozenset({"udp_ip", "udp_port"})
 _SERIAL_KEYS: frozenset[str] = frozenset({"com_port", "baud_rate"})
 _PROTOCOL_KEYS: frozenset[str] = frozenset(
@@ -121,6 +124,14 @@ class BehaviorConfig:
 
 
 @dataclass(frozen=True)
+class AmbientConfig:
+    """Saved static ambient lighting color and brightness preference."""
+
+    hex_color: str = "#FFB46B"
+    brightness: int = 75
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Root validated application configuration."""
 
@@ -130,6 +141,7 @@ class AppConfig:
     protocol: ProtocolConfig = ProtocolConfig()
     timing: TimingConfig = TimingConfig()
     behavior: BehaviorConfig = BehaviorConfig()
+    ambient: AmbientConfig = AmbientConfig()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
@@ -164,6 +176,10 @@ class AppConfig:
                 "high_priority": self.behavior.high_priority,
                 "language": self.behavior.language,
             },
+            "ambient": {
+                "hex_color": self.ambient.hex_color,
+                "brightness": self.ambient.brightness,
+            },
         }
 
     def to_json(self, indent: int = 2) -> str:
@@ -192,12 +208,15 @@ def get_default_config_path() -> Path:
 
 
 def _require_dict_keys(
-    obj: Any, expected_keys: frozenset[str], section_name: str
+    obj: Any,
+    expected_keys: frozenset[str],
+    section_name: str,
+    optional_keys: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise ConfigValidationError(section_name, "must be a JSON object")
     actual_keys = set(obj.keys())
-    unknown = sorted(actual_keys - expected_keys)
+    unknown = sorted(actual_keys - (expected_keys | optional_keys))
     if unknown:
         raise ConfigValidationError(
             section_name, f"unknown key(s) not allowed: {', '.join(unknown)}"
@@ -249,7 +268,7 @@ def _reject_json_constant(value: str) -> Any:
 
 def validate_config_dict(raw: Any) -> AppConfig:
     """Strictly validate a parsed dictionary against the SP616E Bridge schema."""
-    root = _require_dict_keys(raw, _ROOT_KEYS, "root")
+    root = _require_dict_keys(raw, _ROOT_KEYS, "root", _OPTIONAL_ROOT_KEYS)
 
     schema_ver = root["schema_version"]
     if isinstance(schema_ver, bool) or not isinstance(schema_ver, int):
@@ -354,6 +373,19 @@ def validate_config_dict(raw: Any) -> AppConfig:
             f"must be one of: {', '.join(ALLOWED_LANGUAGES)}",
         )
 
+    ambient_cfg = AmbientConfig()
+    if "ambient" in root:
+        amb_raw = _require_dict_keys(root["ambient"], _AMBIENT_KEYS, "ambient")
+        hex_color = _require_str(amb_raw["hex_color"], "ambient.hex_color").strip().upper()
+        if not HEX_COLOR_PATTERN.fullmatch(hex_color):
+            raise ConfigValidationError(
+                "ambient.hex_color", "must match #RRGGBB hex format (e.g. #FFB46B)"
+            )
+        amb_brightness = _require_strict_int(
+            amb_raw["brightness"], "ambient.brightness", 5, 100
+        )
+        ambient_cfg = AmbientConfig(hex_color=hex_color, brightness=amb_brightness)
+
     return AppConfig(
         schema_version=schema_ver,
         network=NetworkConfig(udp_ip=udp_ip, udp_port=udp_port),
@@ -379,6 +411,7 @@ def validate_config_dict(raw: Any) -> AppConfig:
             high_priority=high_priority,
             language=language,
         ),
+        ambient=ambient_cfg,
     )
 
 

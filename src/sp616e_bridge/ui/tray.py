@@ -38,6 +38,8 @@ class TrayController:
         on_toggle_bridge: Callable[[], None],
         on_blackout: Callable[[], None],
         on_quit: Callable[[], None],
+        on_static_last: Callable[[], None] | None = None,
+        on_resume_live: Callable[[], None] | None = None,
     ) -> None:
         self._t = translator
         self._post_ui_action = post_ui_action
@@ -45,6 +47,8 @@ class TrayController:
         self._on_toggle_bridge = on_toggle_bridge
         self._on_blackout = on_blackout
         self._on_quit = on_quit
+        self._on_static_last = on_static_last
+        self._on_resume_live = on_resume_live
 
         self._icons: dict[str, Image.Image] = {
             "streaming": theme.create_status_icon_image(theme.STATUS_ACTIVE, size=64),
@@ -54,6 +58,7 @@ class TrayController:
         }
         self._current_status = "stopped"
         self._bridge_running = False
+        self._static_active = False
         self._icon: pystray.Icon | None = None
 
     @property
@@ -74,6 +79,28 @@ class TrayController:
                     else self._t.t("tray_start")
                 ),
                 lambda _icon, _item: self._post_ui_action(self._on_toggle_bridge),
+            ),
+            pystray.MenuItem(
+                lambda _item: self._t.t("tray_static_last"),
+                lambda _icon, _item: (
+                    self._post_ui_action(self._on_static_last)
+                    if self._on_static_last is not None
+                    else None
+                ),
+                enabled=lambda _item: self._on_static_last is not None,
+            ),
+            pystray.MenuItem(
+                lambda _item: self._t.t("tray_resume_live"),
+                lambda _icon, _item: (
+                    self._post_ui_action(self._on_resume_live)
+                    if self._on_resume_live is not None
+                    else None
+                ),
+                enabled=lambda _item: (
+                    self._bridge_running
+                    and self._static_active
+                    and self._on_resume_live is not None
+                ),
             ),
             pystray.MenuItem(
                 lambda _item: self._t.t("tray_blackout"),
@@ -104,6 +131,7 @@ class TrayController:
         """Update tray icon color, running state, and tooltip."""
         new_status = map_stats_to_tray_status(stats)
         self._bridge_running = stats.state != EngineState.STOPPED
+        self._static_active = stats.static_mode_active
         icon = self._icon
         if icon is None:
             self._current_status = new_status
