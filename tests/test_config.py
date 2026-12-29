@@ -52,6 +52,12 @@ def test_rejects_non_loopback_ip(bad_ip: str) -> None:
     [
         "COM0",
         "COM1000",
+        "CON",
+        "NUL",
+        "AUX",
+        "PRN",
+        "LPT1",
+        r"\\.\COM5",
         r"\\.\PhysicalDrive0",
         r"..\..\COM5",
         "COM5;calc.exe",
@@ -116,9 +122,93 @@ def test_rejects_nan_infinity_and_oversized_json() -> None:
     with pytest.raises(ConfigValidationError):
         parse_and_validate_json(bad_nan)
 
+    bad_inf = get_default_config().to_json().replace("3.0", "Infinity")
+    with pytest.raises(ConfigValidationError):
+        parse_and_validate_json(bad_inf)
+
+    bad_ninf = get_default_config().to_json().replace("3.0", "-Infinity")
+    with pytest.raises(ConfigValidationError):
+        parse_and_validate_json(bad_ninf)
+
     oversized = "{}" + (" " * MAX_CONFIG_BYTES)
     with pytest.raises(ConfigValidationError):
         parse_and_validate_json(oversized)
+
+
+def test_rejects_deeply_nested_json_and_recovers_cleanly(tmp_path: Path) -> None:
+    deeply_nested = ("[" * 4000) + ("]" * 4000)
+    assert len(deeply_nested.encode("utf-8")) < MAX_CONFIG_BYTES
+    with pytest.raises(ConfigValidationError) as exc_info:
+        parse_and_validate_json(deeply_nested)
+    assert exc_info.value.field == "json"
+    assert "nesting depth" in exc_info.value.reason.lower()
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(deeply_nested, encoding="utf-8")
+    mgr = ConfigManager(cfg_path)
+    recovered, warn = mgr.load()
+    assert warn is not None
+    assert recovered == get_default_config()
+    assert cfg_path.with_name("config.json.corrupt.bak").exists()
+
+
+def test_load_language_readonly_never_mutates_files(tmp_path: Path) -> None:
+    missing_path = tmp_path / "missing.json"
+    mgr_missing = ConfigManager(missing_path)
+    assert mgr_missing.load_language_readonly(default="tr") == "tr"
+    assert not missing_path.exists()
+
+    corrupt_path = tmp_path / "corrupt.json"
+    corrupt_path.write_text("{not valid json", encoding="utf-8")
+    mgr_corrupt = ConfigManager(corrupt_path)
+    assert mgr_corrupt.load_language_readonly(default="tr") == "tr"
+    assert corrupt_path.read_text(encoding="utf-8") == "{not valid json"
+    assert not corrupt_path.with_name("corrupt.json.corrupt.bak").exists()
+
+    valid_path = tmp_path / "valid.json"
+    cfg = get_default_config_dict()
+    cfg["behavior"]["language"] = "en"
+    valid_path.write_text(json.dumps(cfg), encoding="utf-8")
+    assert ConfigManager(valid_path).load_language_readonly(default="tr") == "en"
+
+
+def test_config_manager_rejects_symlinks_and_cleans_temp_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(get_default_config().to_json(), encoding="utf-8")
+    mgr = ConfigManager(cfg_path)
+
+    real_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == cfg_path:
+            return True
+        return real_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    assert mgr.load_language_readonly(default="tr") == "tr"
+    with pytest.raises(ConfigValidationError) as exc_info:
+        mgr.save(get_default_config())
+    assert exc_info.value.field == "path"
+
+    # load() detects symlink and removes it instead of backing it up to .corrupt.bak
+    recovered, warn = mgr.load()
+    assert warn is not None and "symlink" in warn.lower()
+    assert recovered == get_default_config()
+    assert not cfg_path.with_name("config.json.corrupt.bak").exists()
+
+    # Restore symlink behavior and ensure failed os.replace cleans up temp file
+    monkeypatch.setattr(Path, "is_symlink", real_is_symlink)
+
+    def fail_replace(_src: Path | str, _dst: Path | str) -> None:
+        raise OSError("simulated lock error")
+
+    monkeypatch.setattr("sp616e_bridge.config.os.replace", fail_replace)
+    with pytest.raises(OSError):
+        mgr.save(get_default_config())
+    leftover_tmps = list(tmp_path.glob("*.tmp"))
+    assert leftover_tmps == []
 
 
 def test_rejects_invalid_baud_and_header_hex() -> None:
@@ -182,6 +272,15 @@ def test_ring_log_store_maxlen_and_rate_limit() -> None:
     assert store.get_entries() == []
 
 
+def test_ring_log_store_truncates_oversized_messages() -> None:
+    store = RingLogStore(maxlen=5)
+    assert store.info("A" * 2000) is True
+    entries = store.get_entries()
+    assert len(entries) == 1
+    assert len(entries[0].message) == 512
+    assert entries[0].message.endswith("...")
+
+
 def test_serial_ports_filters_and_prioritizes_ch340(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -214,9 +313,15 @@ def test_win_utils_startup_command_and_mutex() -> None:
     cmd = build_startup_command(r"C:\Program Files\SP616E\SP616EBridge.exe", is_frozen=True)
     assert cmd == '"C:\\Program Files\\SP616E\\SP616EBridge.exe" --minimized'
 
-    # Rejects quotes/newlines/non-exe
+    # Rejects quotes/newlines/non-exe/relative/UNC/env-expansion/control chars
     assert build_startup_command(r'C:\bad"path\app.exe', is_frozen=True) is None
     assert build_startup_command(r"C:\app\script.py", is_frozen=True) is None
+    assert build_startup_command(r"app.exe", is_frozen=True) is None
+    assert build_startup_command(r"\\server\share\app.exe", is_frozen=True) is None
+    assert build_startup_command(r"//server/share/app.exe", is_frozen=True) is None
+    assert build_startup_command(r"%TEMP%\app.exe", is_frozen=True) is None
+    assert build_startup_command("C:\\app\\bad\tname.exe", is_frozen=True) is None
+    assert build_startup_command("C:\\app\\bad\x07name.exe", is_frozen=True) is None
 
     if sys.platform == "win32":
         lock1 = SingleInstanceLock("Local\\SP616EBridge_Test_Unique_Mutex_01")

@@ -37,6 +37,7 @@ def test_i18n_key_parity_formatting_and_observer() -> None:
     translator.set_language("en")
     assert seen == ["en"]
     assert translator.t("badge_streaming", port="COM5", baud=115200) == "ACTIVE: COM5 @ 115200"
+    assert translator.t("metric_load_sub", kbps=10.5, baud=230400) == "10.5 KB/s (of 230400 cap)"
     unsub()
 
 
@@ -101,6 +102,28 @@ def test_parse_cli_args_and_single_instance_rejection(
     assert len(alerts) == 1
 
 
+def test_single_instance_rejection_does_not_overwrite_corrupt_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text("{corrupt-by-race", encoding="utf-8")
+
+    class AlwaysHeldLock:
+        def acquire(self) -> bool:
+            return False
+
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setattr("sp616e_bridge.main.SingleInstanceLock", AlwaysHeldLock)
+    monkeypatch.setattr("sp616e_bridge.main.ConfigManager", lambda: ConfigManager(cfg_path))
+    monkeypatch.setattr("sp616e_bridge.main.show_single_instance_warning", lambda _t, _m: None)
+
+    assert app_main([]) == 1
+    assert cfg_path.read_text(encoding="utf-8") == "{corrupt-by-race"
+    assert not cfg_path.with_name("config.json.corrupt.bak").exists()
+
+
 def test_sp616e_app_smoke_language_and_json_validation(tmp_path: Path) -> None:
     cfg_mgr = ConfigManager(tmp_path / "config.json")
     cfg, warn = cfg_mgr.load()
@@ -153,5 +176,20 @@ def test_sp616e_app_smoke_language_and_json_validation(tmp_path: Path) -> None:
         reloaded_after_good, _ = cfg_mgr.load()
         assert reloaded_after_good.protocol.led_count == 90
         assert engine.get_stats().expected_payload_bytes == 270
+
+        # OSError during save must be handled cleanly without crashing UI
+        orig_save = cfg_mgr.save_from_json
+
+        def fail_save(_raw: str) -> Any:
+            raise OSError("disk full")
+
+        cfg_mgr.save_from_json = fail_save  # type: ignore[method-assign]
+        try:
+            app.tab_config.set_json_text(json.dumps(good_dict, indent=2))
+            assert app.tab_config.validate_and_save() is False
+            assert app.tab_config._last_status_kind == "error"
+            assert app.tab_config._last_status_error == ("file", "disk full")
+        finally:
+            cfg_mgr.save_from_json = orig_save  # type: ignore[method-assign]
     finally:
         app.request_quit()

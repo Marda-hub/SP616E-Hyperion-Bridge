@@ -149,9 +149,14 @@ def build_startup_command(
     clean_exe = exe.strip()
     if not clean_exe:
         return None
-    if any(ch in clean_exe for ch in ('"', "\r", "\n", "\x00")):
+    if any(ch in clean_exe for ch in ('"', "%")) or any(ord(ch) < 32 for ch in clean_exe):
         return None
-    if Path(clean_exe).suffix.lower() != ".exe":
+    if clean_exe.startswith("\\\\") or clean_exe.startswith("//"):
+        return None
+    exe_path = Path(clean_exe)
+    if not exe_path.is_absolute() or not exe_path.drive:
+        return None
+    if exe_path.suffix.lower() != ".exe":
         return None
 
     return f'"{clean_exe}" --minimized'

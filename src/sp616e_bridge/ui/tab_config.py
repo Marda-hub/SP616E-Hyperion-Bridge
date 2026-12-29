@@ -13,7 +13,6 @@ from ..config import (
     AppConfig,
     ConfigManager,
     ConfigValidationError,
-    parse_and_validate_json,
 )
 from ..i18n import Translator
 from ..logging_store import RingLogStore
@@ -391,12 +390,17 @@ class ConfigTab(ctk.CTkScrollableFrame):
         """Validate JSON editor strictly, save atomically, and apply to running engine."""
         raw_text = self._json_box.get("1.0", "end-1c")
         try:
-            parse_and_validate_json(raw_text)
             saved = self._config_manager.save_from_json(raw_text)
         except ConfigValidationError as exc:
             self._last_status_kind = "error"
             self._last_status_error = (exc.field, exc.reason)
             self._render_status()
+            return False
+        except OSError as exc:
+            self._last_status_kind = "error"
+            self._last_status_error = ("file", str(exc))
+            self._render_status()
+            self._log_store.error(f"Failed to save configuration: {exc}")
             return False
 
         self._last_status_kind = "saved"

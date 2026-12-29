@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import select
 import socket
@@ -230,12 +231,29 @@ class BridgeEngine:
         self, r: int, g: int, b: int, hold_seconds: float = 5.0
     ) -> None:
         """Inject a solid-color hardware test frame, pausing UDP stream for hold_seconds."""
-        self._cmd_queue.put(("test_color", (r, g, b, max(0.5, float(hold_seconds)))))
+        for name, val in (("r", r), ("g", g), ("b", b)):
+            if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 255):
+                raise ValueError(f"{name} must be an integer between 0 and 255")
+        if (
+            isinstance(hold_seconds, bool)
+            or not isinstance(hold_seconds, (int, float))
+            or not math.isfinite(float(hold_seconds))
+        ):
+            raise ValueError("hold_seconds must be a finite number")
+        hold = max(0.5, min(300.0, float(hold_seconds)))
+        self._cmd_queue.put(("test_color", (r, g, b, hold)))
         self._wake_event.set()
 
     def send_blackout(self, hold_seconds: float = 0.0) -> None:
         """Send an immediate blackout frame to turn off all LEDs."""
-        self._cmd_queue.put(("blackout", max(0.0, float(hold_seconds))))
+        if (
+            isinstance(hold_seconds, bool)
+            or not isinstance(hold_seconds, (int, float))
+            or not math.isfinite(float(hold_seconds))
+        ):
+            raise ValueError("hold_seconds must be a finite number")
+        hold = max(0.0, min(300.0, float(hold_seconds)))
+        self._cmd_queue.put(("blackout", hold))
         self._wake_event.set()
 
     def clear_test_mode(self) -> None:

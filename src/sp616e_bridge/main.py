@@ -56,8 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_cli_args(argv)
     lock = SingleInstanceLock()
     if not lock.acquire():
-        cfg, _warn = ConfigManager().load()
-        translator = Translator(cfg.behavior.language)
+        lang = ConfigManager().load_language_readonly()
+        translator = Translator(lang)
         show_single_instance_warning(
             translator.t("single_instance_title"),
             translator.t("single_instance_msg"),

@@ -1,4 +1,4 @@
 customtkinter==5.2.2
 pyserial==3.5
 pystray==0.19.5
-Pillow==11.1.0
+Pillow==13.0.0

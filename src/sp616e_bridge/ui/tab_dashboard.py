@@ -292,7 +292,11 @@ class DashboardTab(ctk.CTkFrame):
 
         self._load_val.configure(text=f"%{stats.serial_load_pct:.1f}")
         self._load_sub.configure(
-            text=self._t.t("metric_load_sub", kbps=stats.bytes_per_sec / 1024.0)
+            text=self._t.t(
+                "metric_load_sub",
+                kbps=stats.bytes_per_sec / 1024.0,
+                baud=stats.baud_rate,
+            )
         )
 
         # Conditional warning banner

@@ -26,6 +26,11 @@ FORBIDDEN_MODULES: frozenset[str] = frozenset(
         "telnetlib",
         "xmlrpc",
         "webbrowser",
+        "importlib",
+        "ssl",
+        "poplib",
+        "imaplib",
+        "nntplib",
     }
 )
 
@@ -49,6 +54,12 @@ FORBIDDEN_OS_ATTRS: frozenset[str] = frozenset(
 )
 
 FORBIDDEN_BIND_LITERALS: frozenset[str] = frozenset({"0.0.0.0", "::"})
+FORBIDDEN_ATTRS: frozenset[str] = frozenset({"SO_REUSEADDR"})
+FORBIDDEN_SOCKET_CALLS: frozenset[str] = frozenset(
+    {"create_connection", "connect", "connect_ex"}
+)
+CTYPES_DLL_LOADERS: frozenset[str] = frozenset({"WinDLL", "CDLL", "OleDLL", "PyDLL"})
+ALLOWED_CTYPES_DLLS: frozenset[str] = frozenset({"kernel32"})
 
 
 def _get_src_python_files() -> list[Path]:
@@ -80,11 +91,43 @@ def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
                     assert top_mod not in FORBIDDEN_MODULES, (
                         f"Forbidden from-import '{node.module}' in {py_file.name}:{node.lineno}"
                     )
+            elif isinstance(node, ast.Attribute):
+                assert node.attr not in FORBIDDEN_ATTRS, (
+                    f"Forbidden attribute '{node.attr}' in {py_file.name}:{node.lineno}"
+                )
+                if (
+                    isinstance(node.value, ast.Name)
+                    and node.value.id == "ctypes"
+                    and node.attr == "cdll"
+                ):
+                    raise AssertionError(
+                        f"Forbidden 'ctypes.cdll' usage in {py_file.name}:{node.lineno}"
+                    )
+                if (
+                    isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "ctypes"
+                    and node.value.attr == "windll"
+                    and node.attr not in ALLOWED_CTYPES_DLLS
+                ):
+                    raise AssertionError(
+                        f"Disallowed ctypes.windll.{node.attr} in {py_file.name}:{node.lineno}"
+                    )
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name):
                     assert node.func.id not in FORBIDDEN_CALLS, (
                         f"Forbidden call '{node.func.id}' in {py_file.name}:{node.lineno}"
                     )
+                    if node.func.id in CTYPES_DLL_LOADERS:
+                        first_arg = node.args[0] if node.args else None
+                        if not (
+                            isinstance(first_arg, ast.Constant)
+                            and isinstance(first_arg.value, str)
+                            and first_arg.value.lower() in ALLOWED_CTYPES_DLLS
+                        ):
+                            raise AssertionError(
+                                f"Disallowed DLL loader call '{node.func.id}' in {py_file.name}:{node.lineno}"
+                            )
                 elif isinstance(node.func, ast.Attribute):
                     if (
                         isinstance(node.func.value, ast.Name)
@@ -94,6 +137,20 @@ def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
                         raise AssertionError(
                             f"Forbidden call 'os.{node.func.attr}' in {py_file.name}:{node.lineno}"
                         )
+                    if node.func.attr in FORBIDDEN_SOCKET_CALLS:
+                        raise AssertionError(
+                            f"Forbidden outbound socket call '{node.func.attr}' in {py_file.name}:{node.lineno}"
+                        )
+                    if node.func.attr in CTYPES_DLL_LOADERS:
+                        first_arg = node.args[0] if node.args else None
+                        if not (
+                            isinstance(first_arg, ast.Constant)
+                            and isinstance(first_arg.value, str)
+                            and first_arg.value.lower() in ALLOWED_CTYPES_DLLS
+                        ):
+                            raise AssertionError(
+                                f"Disallowed DLL loader call '{node.func.attr}' in {py_file.name}:{node.lineno}"
+                            )
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert node.value not in FORBIDDEN_BIND_LITERALS, (
                     f"Forbidden network bind literal '{node.value}' in {py_file.name}:{node.lineno}"

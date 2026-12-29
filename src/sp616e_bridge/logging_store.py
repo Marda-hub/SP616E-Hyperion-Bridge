@@ -8,6 +8,8 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 
+MAX_LOG_MESSAGE_LEN: int = 512
+
 
 @dataclass(frozen=True)
 class LogEntry:
@@ -55,6 +57,8 @@ class RingLogStore:
         """
         normalized_level = level.strip().upper()[:5] or "INFO"
         clean_message = " ".join(str(message).splitlines()).strip()
+        if len(clean_message) > MAX_LOG_MESSAGE_LEN:
+            clean_message = clean_message[: MAX_LOG_MESSAGE_LEN - 3] + "..."
         now_mono = time.monotonic()
 
         with self._lock:

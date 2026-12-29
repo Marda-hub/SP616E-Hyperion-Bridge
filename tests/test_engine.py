@@ -568,3 +568,53 @@ def test_hardware_frame_pacing_delivers_latest_burst_without_back_to_back_collis
         assert fake_serial.written[1] == f2 + b"\xff"
     finally:
         engine.stop()
+
+
+def test_send_test_color_and_blackout_validate_arguments() -> None:
+    cfg = _make_test_config()
+    logs = RingLogStore()
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: FakeUdpSocket(),
+        serial_factory=lambda _s: FakeSerial(),
+    )
+
+    for bad_rgb in ((-1, 0, 0), (0, 256, 0), (True, 0, 0)):
+        with pytest.raises(ValueError):
+            engine.send_test_color(*bad_rgb)
+
+    for bad_hold in (float("nan"), float("inf"), float("-inf"), True):
+        with pytest.raises(ValueError):
+            engine.send_test_color(10, 20, 30, hold_seconds=bad_hold)
+        with pytest.raises(ValueError):
+            engine.send_blackout(hold_seconds=bad_hold)
+
+
+def test_udp_invalid_packet_flood_bounds_logs_and_rate_limits() -> None:
+    fake_sock = FakeUdpSocket()
+    fake_serial = FakeSerial()
+    cfg = _make_test_config(led_count=2, idle_timeout=5.0, blackout_on_exit=False)
+    logs = RingLogStore(maxlen=200)
+
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: fake_sock,
+        serial_factory=lambda _s: fake_serial,
+        wait_readable_fn=lambda s, _t: bool(s.queue) or (time.sleep(0.005) is not None),
+    )
+
+    try:
+        engine.start()
+        assert _wait_until(lambda: engine.get_stats().serial_connected is True)
+
+        for idx in range(1050):
+            fake_sock.push(b"" if idx % 2 == 0 else (b"\xAA" * 4096))
+
+        assert _wait_until(lambda: engine.get_stats().packets_size_mismatch >= 1050, timeout=3.0)
+        assert len(logs.get_entries()) <= 200
+        assert len(logs._rate_limits) <= 5
+        assert fake_serial.written == []
+    finally:
+        engine.stop()

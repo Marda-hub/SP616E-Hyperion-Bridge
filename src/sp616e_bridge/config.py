@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -429,6 +430,10 @@ def parse_and_validate_json(raw_text: str) -> AppConfig:
         parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
     except ConfigValidationError:
         raise
+    except RecursionError as exc:
+        raise ConfigValidationError(
+            "json", "nesting depth exceeds safe limit"
+        ) from exc
     except json.JSONDecodeError as exc:
         raise ConfigValidationError(
             "json", f"syntax error at line {exc.lineno}, column {exc.colno}: {exc.msg}"
@@ -449,44 +454,92 @@ class ConfigManager:
 
     def _atomic_write_text(self, content: str) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_name(f"{self._path.name}.tmp")
-        with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, self._path)
+        if self._path.is_symlink():
+            raise ConfigValidationError(
+                "path", "refusing to overwrite symlink configuration path"
+            )
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                dir=self._path.parent,
+                prefix=f".{self._path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self._path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _backup_corrupt_file(self) -> Path:
         backup_path = self._path.with_name(f"{self._path.name}.corrupt.bak")
         os.replace(self._path, backup_path)
         return backup_path
 
+    def load_language_readonly(self, default: str = "tr") -> str:
+        """Read only behavior.language without ever modifying or backing up files."""
+        fallback = default if default in ALLOWED_LANGUAGES else "tr"
+        try:
+            if self._path.is_symlink() or not self._path.is_file():
+                return fallback
+            with open(self._path, "rb") as fh:
+                raw_bytes = fh.read(MAX_CONFIG_BYTES + 1)
+            if len(raw_bytes) > MAX_CONFIG_BYTES:
+                return fallback
+            config = parse_and_validate_json(raw_bytes.decode("utf-8"))
+            return config.behavior.language
+        except (OSError, UnicodeDecodeError, ConfigValidationError):
+            return fallback
+
     def load(self) -> tuple[AppConfig, str | None]:
         """Load config.json, creating defaults or backing up corrupt files if needed."""
-        if not self._path.exists():
+        if not self._path.exists() and not self._path.is_symlink():
             default_cfg = get_default_config()
             self.save(default_cfg)
             return default_cfg, None
 
         try:
-            file_size = self._path.stat().st_size
-            if file_size > MAX_CONFIG_BYTES:
+            if self._path.is_symlink():
+                raise ConfigValidationError(
+                    "path", "symlink configuration file is not allowed"
+                )
+            with open(self._path, "rb") as fh:
+                raw_bytes = fh.read(MAX_CONFIG_BYTES + 1)
+            if len(raw_bytes) > MAX_CONFIG_BYTES:
                 raise ConfigValidationError(
                     "json",
                     f"configuration exceeds maximum size of {MAX_CONFIG_BYTES} bytes",
                 )
-            raw_text = self._path.read_text(encoding="utf-8")
+            raw_text = raw_bytes.decode("utf-8")
             config = parse_and_validate_json(raw_text)
             return config, None
         except (OSError, UnicodeDecodeError, ConfigValidationError) as exc:
             backup_note = ""
             try:
-                backup_path = self._backup_corrupt_file()
-                backup_note = f" (backed up to {backup_path.name})"
+                if self._path.is_symlink():
+                    self._path.unlink()
+                    backup_note = " (removed unsafe symlink)"
+                else:
+                    backup_path = self._backup_corrupt_file()
+                    backup_note = f" (backed up to {backup_path.name})"
             except OSError:
                 pass
             default_cfg = get_default_config()
-            self.save(default_cfg)
+            try:
+                self.save(default_cfg)
+            except (OSError, ConfigValidationError):
+                pass
             return (
                 default_cfg,
                 f"Invalid configuration recovered with defaults{backup_note}: {exc}",
