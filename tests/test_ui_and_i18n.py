@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +128,27 @@ def test_single_instance_rejection_does_not_overwrite_corrupt_config(
 
 
 def test_sp616e_app_smoke_language_and_json_validation(tmp_path: Path) -> None:
+    if os.environ.get("SP616E_UI_SUBPROCESS") != "1":
+        env = os.environ.copy()
+        env["SP616E_UI_SUBPROCESS"] = "1"
+        project_root = Path(__file__).resolve().parent.parent
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_ui_and_i18n.py::test_sp616e_app_smoke_language_and_json_validation",
+            ],
+            cwd=project_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, f"Isolated UI smoke test failed:\n{proc.stdout}\n{proc.stderr}"
+        return
+
     cfg_mgr = ConfigManager(tmp_path / "config.json")
     cfg, warn = cfg_mgr.load()
     assert warn is None
