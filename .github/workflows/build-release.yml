@@ -125,9 +125,11 @@ jobs:
       - name: Publish GitHub Release on version tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create -- "$tag" dist\SP616EBridge.exe dist\SHA256SUMS.txt `
+          gh release create `
             --title "SP616E Bridge $tag" `
-            --generate-notes
+            --generate-notes `
+            -- "$tag" dist\SP616EBridge.exe dist\SHA256SUMS.txt
