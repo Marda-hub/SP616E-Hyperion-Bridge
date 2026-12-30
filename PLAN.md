@@ -5,9 +5,6 @@
 > **Hedef Platform:** Windows 11 (x64), Python 3.11+ / Tek Parça `.exe` (`PyInstaller`)
 > **Amaç:** Windows 11 üzerinde donma ve yüksek gecikme yaratan AmbiBox yazılımını tamamen devre dışı bırakarak, Hyperion.NG `udpraw` çıkışından gelen ham LED verilerini sıfır ağ/telemetri ayak izi ve minimum gecikmeyle SP616E (CH340) AmbiLed seri port protokolüne çeviren, deterministik ve güvenli bir masaüstü köprü uygulaması geliştirmek.
 
-> [!NOTE]
-> **Bekleyen Sürüm Notu (`develop` -> Sonraki Sürüm `v1.0.2`):** `develop` dalında `engine.py` yeniden bağlanma / `SerialTimeoutException` iyileştirmeleri ve belge senkronizasyonu hazırdır. Hazır olduğunda `develop -> main` PR'ı birleştirilip `v1.0.2` etiketi kesilerek yeni SLSA kanıtlı `.exe` yayınlanabilir.
-
 ---
 
 ## 1. Proje Özeti, Hedefler ve Doğrulanmış Donanım Profili
@@ -289,7 +286,7 @@ Windows 11 yerel yardımcı araçları estetiği esas alınır. Mor/neon gradyan
 #### Üst Sabit Çubuk + Sekme 1: Köprü & İzleme (Dashboard)
 ```text
 +-------------------------------------------------------------------------+
-| SP616E Bridge v1.0.1            [● AKTİF: COM5 @ 115200]     [TR | EN]  |
+| SP616E Bridge v1.0.2            [● AKTİF: COM5 @ 115200]     [TR | EN]  |
 +-------------------------------------------------------------------------+
 | [ Köprü & İzleme ] [ Sabit & Ambiyans ] [ Ayarlar & Protokol ] [ Günlük]|
 +-------------------------------------------------------------------------+
