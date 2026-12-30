@@ -402,7 +402,7 @@ Proje önce **Private** depoda geliştirilip test edilecek, ardından aşağıda
 
 ---
 
-## 8. Uygulama Geliştirme Fazları (Faz 1 -> Faz 5)
+## 8. Uygulama Geliştirme Fazları (Faz 1 -> Faz 6)
 
 ### Faz 1: Proje İskeleti, Güvenli Yapılandırma ve Protokol Çekirdeği
 * **Hedef:** Donanımdan bağımsız çekirdek katmanları, yapılandırma doğrulayıcısını ve statik güvenlik kapısını kurmak.
@@ -451,3 +451,11 @@ Proje önce **Private** depoda geliştirilip test edilecek, ardından aşağıda
   2. `BridgeEngine` içinde süresiz sabit aydınlatma / sabit kapatma kilidi (`set_static_color`, `set_static_blackout`, `clear_test_mode`), `keepalive_interval` ile periyodik tazeleme, yeniden bağlanmada otomatik geri yükleme ve tek tıkla **"Hyperion Canlı Akışına Dön"** geçişi.
   3. Sistem Tepsisi (Tray) menüsüne *"Sabit Işık (Son Renk)"* ve *"Canlı Akışa Dön"* kısayolları; son seçilen renk ve parlaklığın `config.json` (`ambient` bölümü) altında geriye dönük uyumlu, katı şema doğrulamalı saklanması.
 * **Çıkış Kriteri (DoD):** Hyperion açık veya kapalı fark etmeksizin seçilen renk `brightness_limit` korumasıyla süresiz yanar, TR/EN çevirileri ve birim testleri %100 geçer.
+
+### Faz 6: İsteğe Bağlı Kurulum Sihirbazı (`Setup.exe` — Gelecek Yol Haritası)
+* **Hedef:** Taşınabilir tek parça `SP616EBridge.exe` seçeneğini korurken, klasik kurulum isteyen kullanıcılar için isteğe bağlı bir Windows kurulum sihirbazı (`Setup.exe`) sunmak.
+* **Yapılacaklar:**
+  1. **Inno Setup** betiği (`installer/SP616EBridge.iss`) hazırlamak: yönetici (UAC) yetkisi gerektirmeyen kullanıcı kapsamlı kurulum (`%LOCALAPPDATA%\Programs\SP616EBridge`).
+  2. Başlat Menüsü kısayolu, isteğe bağlı *"Windows ile başlat"* seçeneği ve temiz kaldırıcı (Uninstaller) eklemek.
+  3. GitHub Actions release aşamasında hem portable `SP616EBridge.exe` hem `SP616EBridge-Setup.exe` dosyalarını `SHA256SUMS.txt` ve SLSA Build Provenance kanıtıyla birlikte yayınlamak.
+* **Çıkış Kriteri (DoD):** Temiz Windows 11 kurulumunda UAC istemeden kurulur, ayarlar korunur ve kaldırıldığında geride artık dosya bırakmaz.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 APP_NAME: str = "SP616E Bridge"
 APP_SLUG: str = "SP616EBridge"
-APP_VERSION: str = "1.0.0"
+APP_VERSION: str = "1.0.1"
 SCHEMA_VERSION: int = 1
 
 __all__ = [

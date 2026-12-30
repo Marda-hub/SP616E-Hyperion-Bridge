@@ -23,6 +23,9 @@ Built to completely replace laggy or freezing vendor software (such as AmbiBox) 
 3. **Renk Sırası:** `GRB` *(SP616E Bridge varsayılan `PASSTHROUGH` modunda baytları doğrudan aktarır)*
 4. **Ekran Yakalama:** `DXGI DDA`, `30 FPS`, `Decimation: 16`
 
+> [!NOTE]
+> **Kullanım (Taşınabilir `.exe`):** `SP616EBridge.exe` kurulum gerektirmeyen taşınabilir tek dosyadır. *"Windows ile birlikte başlat"* seçeneğini kullanacaksanız, dosyayı `İndirilenler` yerine kalıcı bir klasöre (ör. `Belgeler\SP616EBridge\`) koyup oradan çalıştırmanız önerilir.
+
 > [!TIP]
 > **5V Güç / USB Kopma İpucu:** 110 adet LED tam beyazda 5A'e yakın akım çekebilir. 5V 2A–3A adaptörlerde voltaj çökmesine bağlı CH340 USB kopmasını önlemek için **Ayarlar & Protokol** sekmesinden **Parlaklık Limiti**ni `%55 – %65` aralığında kullanmanız önerilir.
 
@@ -59,6 +62,9 @@ Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
 2. **Target IP / Port:** `127.0.0.1` : `5568`
 3. **Color Order:** `GRB` *(SP616E Bridge `PASSTHROUGH` forwards bytes directly with zero overhead)*
 4. **Screen Capture:** `DXGI DDA`, `30 FPS`, `Decimation: 16`
+
+> [!NOTE]
+> **Usage (Portable `.exe`):** `SP616EBridge.exe` is a portable single-file executable requiring no installation. If you enable *Start with Windows*, place the file in a permanent folder (e.g., `Documents\SP616EBridge\`) before turning it on.
 
 > [!TIP]
 > **Power & USB Stability Tip:** 110 LEDs at full white can draw up to ~5A. On 5V 2A–3A power bricks, setting **Brightness Limit** to `55% – 65%` in **Config & Protocol** avoids 5V brownouts that can reset the CH340 USB controller.
