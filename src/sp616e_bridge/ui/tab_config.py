@@ -415,12 +415,19 @@ class ConfigTab(ctk.CTkScrollableFrame):
         self._on_config_applied(saved)
         return True
 
-    def reset_defaults_confirmed(self) -> AppConfig:
+    def reset_defaults_confirmed(self) -> AppConfig | None:
         """Reset configuration on disk to SP616E defaults and update UI."""
-        reset_cfg = self._config_manager.reset_to_defaults(
-            preserve_language=True,
-            current_language=self._t.language,
-        )
+        try:
+            reset_cfg = self._config_manager.reset_to_defaults(
+                preserve_language=True,
+                current_language=self._t.language,
+            )
+        except (OSError, ConfigValidationError) as exc:
+            self._last_status_kind = "error"
+            self._last_status_error = ("file", str(exc))
+            self._render_status()
+            self._log_store.error(f"Failed to reset configuration: {exc}")
+            return None
         self._last_status_kind = "reset"
         self._last_status_error = None
         self.load_config_into_ui(reset_cfg)
