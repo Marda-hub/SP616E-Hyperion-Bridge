@@ -56,10 +56,36 @@ FORBIDDEN_OS_ATTRS: frozenset[str] = frozenset(
 FORBIDDEN_BIND_LITERALS: frozenset[str] = frozenset({"0.0.0.0", "::"})
 FORBIDDEN_ATTRS: frozenset[str] = frozenset({"SO_REUSEADDR"})
 FORBIDDEN_SOCKET_CALLS: frozenset[str] = frozenset(
-    {"create_connection", "connect", "connect_ex"}
+    {
+        "create_connection",
+        "connect",
+        "connect_ex",
+        "sendto",
+        "send",
+        "sendall",
+        "getaddrinfo",
+        "gethostbyname",
+    }
 )
-CTYPES_DLL_LOADERS: frozenset[str] = frozenset({"WinDLL", "CDLL", "OleDLL", "PyDLL"})
+FORBIDDEN_CTYPES_ATTRS: frozenset[str] = frozenset(
+    {"cdll", "oledll", "pydll", "LibraryLoader"}
+)
+CTYPES_DLL_LOADERS: frozenset[str] = frozenset(
+    {"WinDLL", "CDLL", "OleDLL", "PyDLL", "LibraryLoader"}
+)
 ALLOWED_CTYPES_DLLS: frozenset[str] = frozenset({"kernel32"})
+
+
+def _is_allowed_dll_call(node: ast.Call) -> bool:
+    dll_node: ast.AST | None = node.args[0] if node.args else None
+    for kw in node.keywords:
+        if kw.arg == "name":
+            dll_node = kw.value
+    return (
+        isinstance(dll_node, ast.Constant)
+        and isinstance(dll_node.value, str)
+        and dll_node.value.lower() in ALLOWED_CTYPES_DLLS
+    )
 
 
 def _get_src_python_files() -> list[Path]:
@@ -98,10 +124,10 @@ def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
                 if (
                     isinstance(node.value, ast.Name)
                     and node.value.id == "ctypes"
-                    and node.attr == "cdll"
+                    and node.attr in FORBIDDEN_CTYPES_ATTRS
                 ):
                     raise AssertionError(
-                        f"Forbidden 'ctypes.cdll' usage in {py_file.name}:{node.lineno}"
+                        f"Forbidden 'ctypes.{node.attr}' usage in {py_file.name}:{node.lineno}"
                     )
                 if (
                     isinstance(node.value, ast.Attribute)
@@ -118,16 +144,10 @@ def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
                     assert node.func.id not in FORBIDDEN_CALLS, (
                         f"Forbidden call '{node.func.id}' in {py_file.name}:{node.lineno}"
                     )
-                    if node.func.id in CTYPES_DLL_LOADERS:
-                        first_arg = node.args[0] if node.args else None
-                        if not (
-                            isinstance(first_arg, ast.Constant)
-                            and isinstance(first_arg.value, str)
-                            and first_arg.value.lower() in ALLOWED_CTYPES_DLLS
-                        ):
-                            raise AssertionError(
-                                f"Disallowed DLL loader call '{node.func.id}' in {py_file.name}:{node.lineno}"
-                            )
+                    if node.func.id in CTYPES_DLL_LOADERS and not _is_allowed_dll_call(node):
+                        raise AssertionError(
+                            f"Disallowed DLL loader call '{node.func.id}' in {py_file.name}:{node.lineno}"
+                        )
                 elif isinstance(node.func, ast.Attribute):
                     if (
                         isinstance(node.func.value, ast.Name)
@@ -141,16 +161,10 @@ def test_no_forbidden_imports_calls_or_bind_literals_in_src() -> None:
                         raise AssertionError(
                             f"Forbidden outbound socket call '{node.func.attr}' in {py_file.name}:{node.lineno}"
                         )
-                    if node.func.attr in CTYPES_DLL_LOADERS:
-                        first_arg = node.args[0] if node.args else None
-                        if not (
-                            isinstance(first_arg, ast.Constant)
-                            and isinstance(first_arg.value, str)
-                            and first_arg.value.lower() in ALLOWED_CTYPES_DLLS
-                        ):
-                            raise AssertionError(
-                                f"Disallowed DLL loader call '{node.func.attr}' in {py_file.name}:{node.lineno}"
-                            )
+                    if node.func.attr in CTYPES_DLL_LOADERS and not _is_allowed_dll_call(node):
+                        raise AssertionError(
+                            f"Disallowed DLL loader call '{node.func.attr}' in {py_file.name}:{node.lineno}"
+                        )
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert node.value not in FORBIDDEN_BIND_LITERALS, (
                     f"Forbidden network bind literal '{node.value}' in {py_file.name}:{node.lineno}"
@@ -179,6 +193,7 @@ def test_no_personal_local_paths_in_project_files() -> None:
         "pyproject.toml",
         "requirements.txt",
         "requirements-dev.txt",
+        ".github/dependabot.yml",
         ".github/workflows/build-release.yml",
     ):
         candidate = PROJECT_ROOT / name

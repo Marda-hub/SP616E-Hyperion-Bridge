@@ -215,5 +215,19 @@ def test_sp616e_app_smoke_language_and_json_validation(tmp_path: Path) -> None:
             assert app.tab_config._last_status_error == ("file", "disk full")
         finally:
             cfg_mgr.save_from_json = orig_save  # type: ignore[method-assign]
+
+        # OSError during reset_defaults_confirmed must also fail gracefully
+        orig_reset = cfg_mgr.reset_to_defaults
+
+        def fail_reset(**_kwargs: Any) -> Any:
+            raise OSError("readonly")
+
+        cfg_mgr.reset_to_defaults = fail_reset  # type: ignore[method-assign]
+        try:
+            assert app.tab_config.reset_defaults_confirmed() is None
+            assert app.tab_config._last_status_kind == "error"
+            assert app.tab_config._last_status_error == ("file", "readonly")
+        finally:
+            cfg_mgr.reset_to_defaults = orig_reset  # type: ignore[method-assign]
     finally:
         app.request_quit()

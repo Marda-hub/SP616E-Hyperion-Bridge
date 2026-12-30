@@ -591,6 +591,25 @@ def test_send_test_color_and_blackout_validate_arguments() -> None:
             engine.send_blackout(hold_seconds=bad_hold)
 
 
+def test_set_static_color_validates_arguments() -> None:
+    cfg = _make_test_config()
+    logs = RingLogStore()
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: FakeUdpSocket(),
+        serial_factory=lambda _s: FakeSerial(),
+    )
+
+    for bad_rgb in ((-1, 0, 0), (0, 256, 0), (True, 0, 0), ("10", 0, 0)):
+        with pytest.raises(ValueError):
+            engine.set_static_color(*bad_rgb)  # type: ignore[arg-type]
+
+    for bad_pct in (4, 101, True, 50.5):
+        with pytest.raises(ValueError):
+            engine.set_static_color(100, 150, 200, brightness_pct=bad_pct)  # type: ignore[arg-type]
+
+
 def test_udp_invalid_packet_flood_bounds_logs_and_rate_limits() -> None:
     fake_sock = FakeUdpSocket()
     fake_serial = FakeSerial()

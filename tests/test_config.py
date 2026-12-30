@@ -211,6 +211,45 @@ def test_config_manager_rejects_symlinks_and_cleans_temp_files(
     assert leftover_tmps == []
 
 
+def test_config_manager_initial_write_oserror_falls_back_in_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg_path = tmp_path / "readonly" / "config.json"
+    mgr = ConfigManager(cfg_path)
+
+    def fail_save(_cfg: object) -> None:
+        raise OSError("access denied")
+
+    monkeypatch.setattr(mgr, "save", fail_save)
+    cfg, warn = mgr.load()
+    assert cfg == get_default_config()
+    assert warn is not None and "access denied" in warn.lower()
+
+
+def test_config_manager_recovers_oversized_and_invalid_utf8_on_disk(tmp_path: Path) -> None:
+    oversized_path = tmp_path / "oversized.json"
+    oversized_path.write_bytes(b" " * (MAX_CONFIG_BYTES + 10))
+    mgr_big = ConfigManager(oversized_path)
+    assert mgr_big.load_language_readonly(default="tr") == "tr"
+    assert not oversized_path.with_name("oversized.json.corrupt.bak").exists()
+    recovered_big, warn_big = mgr_big.load()
+    assert warn_big is not None
+    assert recovered_big == get_default_config()
+    assert oversized_path.with_name("oversized.json.corrupt.bak").exists()
+
+    bad_utf8_path = tmp_path / "bad_utf8.json"
+    raw_bad = b"\xff\xfe\x00\x80"
+    bad_utf8_path.write_bytes(raw_bad)
+    mgr_utf8 = ConfigManager(bad_utf8_path)
+    assert mgr_utf8.load_language_readonly(default="tr") == "tr"
+    assert bad_utf8_path.read_bytes() == raw_bad
+    assert not bad_utf8_path.with_name("bad_utf8.json.corrupt.bak").exists()
+    recovered_utf8, warn_utf8 = mgr_utf8.load()
+    assert warn_utf8 is not None
+    assert recovered_utf8 == get_default_config()
+    assert bad_utf8_path.with_name("bad_utf8.json.corrupt.bak").exists()
+
+
 def test_rejects_invalid_baud_and_header_hex() -> None:
     data = get_default_config_dict()
     data["serial"]["baud_rate"] = 12345

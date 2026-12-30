@@ -24,6 +24,8 @@ a = Analysis(
         "smtplib",
         "telnetlib",
         "webbrowser",
+        "PIL.ImageMath",
+        "PIL._imagingmath",
     ],
     noarchive=False,
     optimize=0,

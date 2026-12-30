@@ -506,7 +506,13 @@ class ConfigManager:
         """Load config.json, creating defaults or backing up corrupt files if needed."""
         if not self._path.exists() and not self._path.is_symlink():
             default_cfg = get_default_config()
-            self.save(default_cfg)
+            try:
+                self.save(default_cfg)
+            except (OSError, ConfigValidationError) as exc:
+                return (
+                    default_cfg,
+                    f"Could not write initial configuration; using defaults in memory: {exc}",
+                )
             return default_cfg, None
 
         try:

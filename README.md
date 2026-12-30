@@ -13,6 +13,7 @@ Built to completely replace laggy or freezing vendor software (such as AmbiBox) 
 - **Donanımsal UART & WS2812B Zamanlaması:** 110 LED @ `115200` baud için kareler arasına otomatik `~34 ms` koruma aralığı koyarak CH340 sürücüsü ve SP616E mikrodenetleyicisinin boğulmasını engeller.
 - **AmbiLed Protokolü & Tek Geçişli Dönüşüm:** `0xFF -> 0xFE` bayt kırpması, paket sonu `0xFF`, isteğe bağlı renk sırası (`PASSTHROUGH`, `RGB`, `GRB`, `BGR`, vb.) ve yüzde bazlı parlaklık sınırlayıcı.
 - **Akıllı Filtreleme & Watchdog:** Aynı karelerde seri hattı meşgul etmeyen Duplicate Filtering + `keepalive_interval` tazeleme; Hyperion durduğunda LED'leri otomatik söndüren bağımsız **Idle Watchdog**.
+- **Sabit & Ambiyans Modu:** Kelvin (1800K–6500K) ambiyans ışıkları, klasik sabit renkler, özel RGB / `#RRGGBB` renk seçici, WS2812B Gamma 2.2 kalibrasyonu ve USB yeniden bağlanmada kalıcı sabit mod.
 - **Windows 11 Koyu Tema & Çift Dil:** Göz yormayan mat koyu gri (`#1E1E1E` / `#252526`) arayüz, anlık **TR / EN** geçişi, dinamik renkli Sistem Tepsisi ikonu ve donanım LED test butonları.
 - **%100 Çevrimdışı & Güvenli:** Yalnızca `127.0.0.1` dinler, yönetici yetkisi (UAC) istemez, ayarları `%APPDATA%\SP616EBridge\config.json` altında katı şema doğrulamasıyla saklar.
 
@@ -49,6 +50,7 @@ Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
 - **Hardware UART & WS2812B Pacing:** Enforces a dynamic `~34 ms` spacing floor for 110 LEDs @ `115200` baud and graceful `SerialTimeoutException` recovery so the CH340 adapter never saturates.
 - **Single-Pass AmbiLed Encoder:** Combines brightness scaling and `0xFF -> 0xFE` byte clamping into one 256-byte lookup table (`bytes.translate`), supporting `PASSTHROUGH` and explicit RGB/GRB/BGR channel mapping.
 - **Smart Filtering & Watchdog:** Skips identical consecutive frames with periodic `keepalive_interval` refresh, plus an independent idle watchdog that turns LEDs off cleanly when Hyperion stops.
+- **Ambient & Solid Color Mode:** Kelvin presets (1800K–6500K), classic solid colors, custom RGB / `#RRGGBB` color picker, WS2812B Gamma 2.2 calibration, and persistent state across USB reconnects.
 - **Windows 11 Dark Utility UI & System Tray:** Matte dark palette (`#1E1E1E` / `#252526`), instant **TR / EN** switching, strict-schema JSON & protocol editor, hardware LED test buttons, and dynamic tray status icons.
 - **100% Offline & Least-Privilege:** Strictly binds `127.0.0.1` (`SO_EXCLUSIVEADDRUSE`), requires zero admin/UAC privileges, and stores validated config at `%APPDATA%\SP616EBridge\config.json`.
 
