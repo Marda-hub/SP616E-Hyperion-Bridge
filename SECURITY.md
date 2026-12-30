@@ -21,7 +21,7 @@
    - Single-instance locking uses a per-session `Local\` named mutex requiring zero elevated privileges.
 5. **Supply-Chain & Release Integrity:**
    - GitHub Actions CI splits least-privilege jobs (`test-and-security` and `build-exe` run with `contents: read`; publishing is isolated to a dedicated tag-only `release` job) using commit-SHA-pinned official `actions/*` steps.
-   - Releases are compiled with `upx=False` and normalized relative bytecode paths (no local user paths embedded) and verified via `SHA256SUMS.txt` before publishing.
+   - Releases are compiled with `upx=False` and normalized relative bytecode paths (no local user paths embedded), verified via `SHA256SUMS.txt` before publishing, and signed with mandatory **SLSA Build Provenance** (`actions/attest-build-provenance`, Sigstore/Rekor) starting from `v1.0.1`.
    - Dependency vulnerability monitoring is automated via Dependabot (`target-branch: "develop"`).
 
 ### Verifying Downloaded Releases
@@ -30,6 +30,12 @@ Always verify the SHA-256 hash of `SP616EBridge.exe` against `SHA256SUMS.txt` pu
 
 ```powershell
 Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
+```
+
+You can also verify the cryptographic **SLSA Build Provenance** attestation (available from `v1.0.1` onward) using the GitHub CLI:
+
+```powershell
+gh attestation verify .\SP616EBridge.exe --repo Marda-hub/SP616E-Hyperion-Bridge
 ```
 
 ### Reporting a Vulnerability
@@ -46,13 +52,19 @@ If you discover a security issue, please use **GitHub Private Vulnerability Repo
 2. **Kod Enjeksiyonu & DLL Güvenliği:** `eval`, `exec`, `compile`, `__import__`, `importlib`, `pickle`, `marshal`, `subprocess` ve `os.system` yasaktır. `ctypes` DLL yüklemesi yalnızca Windows KnownDLL olan `kernel32` ile (64-bit `HANDLE` imzalı) AST izin listesinde sınırlandırılmıştır.
 3. **Yapılandırma & Bellek Güvenliği:** Ayarlar `%APPDATA%\SP616EBridge\config.json` (maks `16 KB`) altında katı şema doğrulamasıyla (`COM1..COM999` regex, sonlu sayısal sınırlar, bilinmeyen anahtar reddi) saklanır. Sembolik bağ (symlink) reddi, TOCTOU korumalı sınırlı okuma, derin iç içe JSON (`RecursionError`) koruması, özel geçici dosya ile atomik yazım (`O_EXCL` / hata temizliği) ve 2. örnek için salt-okunur dil okuma uygulanır. Loglar yalnızca bellekteki 200 olaylık halka tamponda (kayıt başına maks 512 karakter) tutulur ve diske yazılmaz.
 4. **En Az Yetki & Başlangıç Kaydı:** Yönetici (UAC) yetkisi gerekmez. İsteğe bağlı `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` kaydı yalnızca yerel sürücü köklü ve tırnaklı `.exe` yollarını kabul eder (UNC ağ yolları, `%` genişletmesi ve kontrol karakterleri reddedilir).
-5. **Tedarik Zinciri & Sürüm Bütünlüğü:** CI iş akışında test ve `.exe` derleme adımları yalnızca `contents: read` yetkisiyle çalışır; yayınlama ayrı `release` job'ına izole edilmiştir. Resmi `actions/*` eylemleri tam commit SHA ile sabitlidir, `upx=False` kullanılır ve bağımlılıklar Dependabot ile izlenir.
+5. **Tedarik Zinciri & Sürüm Bütünlüğü:** CI iş akışında test ve `.exe` derleme adımları yalnızca `contents: read` yetkisiyle çalışır; yayınlama ayrı `release` job'ına izole edilmiştir. Resmi `actions/*` eylemleri tam commit SHA ile sabitlidir, `upx=False` kullanılır, `v1.0.1` sürümünden itibaren zorunlu **SLSA Build Provenance** (`actions/attest-build-provenance`, Sigstore/Rekor) üretilir ve bağımlılıklar Dependabot ile izlenir.
 
 ### Sürüm Doğrulama ve Zafiyet Bildirimi
 İndirdiğiniz `.exe` dosyasının bütünlüğünü Release sayfasındaki `SHA256SUMS.txt` ile doğrulayın:
 
 ```powershell
 Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
+```
+
+GitHub CLI ile kriptografik **SLSA Build Provenance** kanıtını da doğrulayabilirsiniz (`v1.0.1` ve sonrası):
+
+```powershell
+gh attestation verify .\SP616EBridge.exe --repo Marda-hub/SP616E-Hyperion-Bridge
 ```
 
 Güvenlik açığı bildirimi için herkese açık Issue yerine GitHub deposundaki **Security -> Advisories (Private Vulnerability Reporting)** kanalını kullanın.

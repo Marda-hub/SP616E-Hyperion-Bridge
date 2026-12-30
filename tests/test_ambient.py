@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import serial
 
 from sp616e_bridge.config import (
     HEX_COLOR_PATTERN,
@@ -25,7 +26,7 @@ from sp616e_bridge.config import (
     get_default_config_dict,
     validate_config_dict,
 )
-from sp616e_bridge.engine import BridgeEngine
+from sp616e_bridge.engine import BridgeEngine, EngineState
 from sp616e_bridge.i18n import TRANSLATIONS, Translator
 from sp616e_bridge.logging_store import RingLogStore
 from sp616e_bridge.ui.app import SP616EApp
@@ -33,10 +34,12 @@ from sp616e_bridge.ui.tab_ambient import CLASSIC_PRESETS, KELVIN_PRESETS, hex_to
 
 
 class _FakeSerial:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_on_write: Exception | None = None) -> None:
         self.is_open = True
+        self.closed = False
         self.out_waiting = 0
         self.written: list[bytes] = []
+        self.fail_on_write = fail_on_write
 
     def reset_input_buffer(self) -> None:
         pass
@@ -45,11 +48,14 @@ class _FakeSerial:
         pass
 
     def write(self, data: bytes) -> int:
+        if self.fail_on_write is not None:
+            raise self.fail_on_write
         self.written.append(bytes(data))
         return len(data)
 
     def close(self) -> None:
         self.is_open = False
+        self.closed = True
 
 
 class _FakeUdp:
@@ -261,5 +267,69 @@ def test_static_color_applies_ws2812b_gamma_correction() -> None:
         # Kehribar (1800K) #FF7E18 = (255, 126, 24) -> Gamma 2.2 -> (255, 54, 1)
         engine.set_static_color(255, 126, 24, brightness_pct=100)
         assert _wait_until(lambda: engine.get_stats().static_rgb == (255, 54, 1))
+    finally:
+        engine.stop()
+
+
+def test_static_mode_reconnect_closes_port_on_initial_write_error_and_recovers() -> None:
+    fake_sock = _FakeUdp()
+    ports: list[_FakeSerial] = []
+    attempt = 0
+
+    def serial_factory(_cfg: SerialConfig) -> _FakeSerial:
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            fs = _FakeSerial()
+        elif attempt == 2:
+            fs = _FakeSerial(
+                fail_on_write=serial.SerialException("write failed immediately on open")
+            )
+        else:
+            fs = _FakeSerial()
+        ports.append(fs)
+        return fs
+
+    cfg = AppConfig(
+        network=NetworkConfig(udp_ip="127.0.0.1", udp_port=5568),
+        serial=SerialConfig(com_port="COM5", baud_rate=115200),
+        protocol=ProtocolConfig(led_count=1, color_order="PASSTHROUGH"),
+        timing=TimingConfig(idle_timeout=2.0, keepalive_interval=0.2, reconnect_interval=0.5),
+        behavior=BehaviorConfig(blackout_on_exit=False, high_priority=False, language="tr"),
+    )
+    logs = RingLogStore()
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: fake_sock,
+        serial_factory=serial_factory,
+        wait_readable_fn=lambda s, _t: bool(s.queue) or (time.sleep(0.01) is not None),
+    )
+
+    try:
+        engine.start()
+        assert _wait_until(lambda: len(ports) == 1 and engine.get_stats().serial_connected is True)
+
+        engine.set_static_color(255, 0, 0, brightness_pct=100)
+        assert _wait_until(lambda: len(ports[0].written) >= 1)
+
+        # Trigger disconnect during static keep-alive write on port 1
+        ports[0].fail_on_write = serial.SerialException("unplugged")
+        assert _wait_until(lambda: ports[0].closed is True, timeout=2.0)
+
+        # Attempt 2 opens port 2, fails immediately on initial static write -> must close port 2
+        assert _wait_until(lambda: len(ports) >= 2 and ports[1].closed is True, timeout=2.5)
+        stats_after_fail = engine.get_stats()
+        assert stats_after_fail.state == EngineState.SERIAL_ERROR or (
+            len(ports) >= 3 and stats_after_fail.serial_connected is True
+        )
+
+        # Attempt 3 succeeds and restores static red frame cleanly
+        assert _wait_until(
+            lambda: len(ports) >= 3 and len(ports[2].written) >= 1,
+            timeout=3.0,
+        )
+        assert ports[2].written[0] == bytes([0, 254, 0, 255])
+        assert engine.get_stats().serial_connected is True
     finally:
         engine.stop()

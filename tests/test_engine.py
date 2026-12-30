@@ -610,6 +610,40 @@ def test_set_static_color_validates_arguments() -> None:
             engine.set_static_color(100, 150, 200, brightness_pct=bad_pct)  # type: ignore[arg-type]
 
 
+def test_test_color_and_blackout_timeout_skips_without_closing_port() -> None:
+    fake_sock = FakeUdpSocket()
+    fake_serial = FakeSerial()
+    fake_serial.fail_on_write = serial.SerialTimeoutException("Write timeout")
+    fake_serial.fail_on_write_count = 0
+
+    cfg = _make_test_config(led_count=2, idle_timeout=5.0, blackout_on_exit=False)
+    logs = RingLogStore()
+
+    engine = BridgeEngine(
+        cfg,
+        logs,
+        socket_factory=lambda _n: fake_sock,
+        serial_factory=lambda _s: fake_serial,
+        wait_readable_fn=lambda s, _t: bool(s.queue) or (time.sleep(0.01) is not None),
+    )
+
+    try:
+        engine.start()
+        assert _wait_until(lambda: engine.get_stats().serial_connected is True)
+
+        engine.send_test_color(255, 0, 0, hold_seconds=2.0)
+        assert _wait_until(lambda: engine.get_stats().frames_skipped_busy >= 1)
+        assert fake_serial.closed is False
+        assert engine.get_stats().serial_connected is True
+
+        engine.send_blackout()
+        assert _wait_until(lambda: engine.get_stats().frames_skipped_busy >= 2)
+        assert fake_serial.closed is False
+        assert engine.get_stats().serial_connected is True
+    finally:
+        engine.stop()
+
+
 def test_udp_invalid_packet_flood_bounds_logs_and_rate_limits() -> None:
     fake_sock = FakeUdpSocket()
     fake_serial = FakeSerial()
