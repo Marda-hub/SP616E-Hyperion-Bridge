@@ -44,6 +44,12 @@ Açık kaynaklı bağımsız `.exe` dosyaları ticari kod imzalama sertifikası 
 Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
 ```
 
+İsteğe bağlı olarak GitHub CLI ile **SLSA Build Provenance** kanıtını da doğrulayabilirsiniz (`v1.0.1` ve sonrası):
+
+```powershell
+gh attestation verify .\SP616EBridge.exe --repo Marda-hub/SP616E-Hyperion-Bridge
+```
+
 ---
 
 ## English Guide
@@ -82,6 +88,12 @@ Because open-source community releases are not signed with a paid commercial EV 
 
 ```powershell
 Get-FileHash .\SP616EBridge.exe -Algorithm SHA256
+```
+
+Optionally, verify the **SLSA Build Provenance** attestation with the GitHub CLI (`v1.0.1` and later):
+
+```powershell
+gh attestation verify .\SP616EBridge.exe --repo Marda-hub/SP616E-Hyperion-Bridge
 ```
 
 ---

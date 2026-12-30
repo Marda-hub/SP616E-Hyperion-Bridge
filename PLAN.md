@@ -5,6 +5,9 @@
 > **Hedef Platform:** Windows 11 (x64), Python 3.11+ / Tek Parça `.exe` (`PyInstaller`)
 > **Amaç:** Windows 11 üzerinde donma ve yüksek gecikme yaratan AmbiBox yazılımını tamamen devre dışı bırakarak, Hyperion.NG `udpraw` çıkışından gelen ham LED verilerini sıfır ağ/telemetri ayak izi ve minimum gecikmeyle SP616E (CH340) AmbiLed seri port protokolüne çeviren, deterministik ve güvenli bir masaüstü köprü uygulaması geliştirmek.
 
+> [!NOTE]
+> **Bekleyen Sürüm Notu (`develop` -> Sonraki Sürüm `v1.0.2`):** `develop` dalında `engine.py` yeniden bağlanma / `SerialTimeoutException` iyileştirmeleri ve belge senkronizasyonu hazırdır. Hazır olduğunda `develop -> main` PR'ı birleştirilip `v1.0.2` etiketi kesilerek yeni SLSA kanıtlı `.exe` yayınlanabilir.
+
 ---
 
 ## 1. Proje Özeti, Hedefler ve Doğrulanmış Donanım Profili
@@ -59,7 +62,7 @@ flowchart LR
     WRITE -->|USB CH340 COM5\n115200 baud| HW["SP616E Kontrolcü\n110 LED"]
 
     subgraph UI ["Main Thread (CustomTkinter UI)"]
-        APP["App Window (560x640)\nDashboard | Ayarlar & JSON | Günlük"]
+        APP["App Window (620x700)\nDashboard | Sabit & Ambiyans | Ayarlar & JSON | Günlük"]
     end
 
     subgraph TRAY ["System Tray Thread (pystray)"]
@@ -87,11 +90,14 @@ flowchart LR
 ```text
 SP616E-Hyperion-Bridge/
 ├── .github/
+│   ├── dependabot.yml                 # Haftalık pip & github-actions güncellemeleri (target: develop)
 │   └── workflows/
 │       └── build-release.yml          # Test + Statik Güvenlik + PyInstaller .exe + SHA256SUMS + Provenance
 ├── src/
+│   ├── run_bridge.py                  # PyInstaller tek parça (.exe) giriş betiği
 │   └── sp616e_bridge/
 │       ├── __init__.py                # APP_NAME, APP_VERSION, SCHEMA_VERSION sabitleri
+│       ├── __main__.py                # `python -m sp616e_bridge` giriş noktası
 │       ├── main.py                    # Giriş noktası, --minimized argümanı, Single Instance Mutex, kapanış
 │       ├── config.py                  # %APPDATA% config yönetimi, katı şema doğrulama, atomik yazım, sıfırlama
 │       ├── protocol.py                # AmbiLedEncoder, tek geçişli TRANSFORM_TABLE, renk sırası, test kareleri
@@ -103,19 +109,24 @@ SP616E-Hyperion-Bridge/
 │       └── ui/
 │           ├── __init__.py
 │           ├── theme.py               # Windows 11 mat koyu gri (#1E1E1E / #252526) renk ve font sabitleri
-│           ├── app.py                 # Ana pencere, başlık çubuğu, TR/EN seçici, 3 sekme, tepsi köprüsü
+│           ├── app.py                 # Ana pencere, başlık çubuğu, TR/EN seçici, 4 sekme, tepsi köprüsü
 │           ├── tab_dashboard.py       # Başlat/Durdur, 4 canlı telemetri kartı, boyut uyarısı, LED test butonları
+│           ├── tab_ambient.py         # Kelvin (1800K-6500K), klasik sabit renkler, özel RGB/#RRGGBB seçici
 │           ├── tab_config.py          # Hızlı ayar formu + Katı Şemalı JSON/Protokol Düzenleyici + Sıfırla
 │           ├── tab_logs.py            # Salt-okunur monospace tanılama günlüğü, Kopyala / Temizle
 │           └── tray.py                # pystray + Pillow dinamik renkli tepsi ikonu ve sağ tık menüsü
 ├── tests/
+│   ├── test_ambient.py                # Ambiyans şema, Kelvin, kalıcı sabit mod ve gamma testleri
 │   ├── test_config.py                 # Şema doğrulama, sınır değerleri, bilinmeyen anahtar, bozuk dosya kurtarma
 │   ├── test_protocol.py               # TRANSFORM_TABLE (parlaklık + clamp), renk kanalları, header/terminator
 │   ├── test_engine.py                 # Mock socket & serial ile draining, frame skip, watchdog, reconnect testleri
-│   └── test_security_static.py        # AST tabanlı statik güvenlik kapısı (eval/exec/pickle/0.0.0.0/http yasağı)
+│   ├── test_ui_and_i18n.py            # Çeviri, tema, tepsi eşleme ve izole GUI duman testleri
+│   └── test_security_static.py        # AST tabanlı statik güvenlik kapısı ve yerel yol PII taraması
 ├── assets/
 │   └── app.ico                        # Uygulama ikonu (kaynak içi Pillow ile yedek üretim destekli)
 ├── PLAN.md                            # Bu mimari plan belgesi
+├── pyproject.toml                     # Proje meta verileri, bağımlılıklar ve pytest ayarları
+├── SP616EBridge.spec                  # PyInstaller tek parça (.exe) derleme yapılandırması
 ├── requirements.txt                   # Çalışma zamanı bağımlılıkları (sabitlenmiş sürümler)
 ├── requirements-dev.txt               # Geliştirme ve test bağımlılıkları (pytest, pyinstaller)
 ├── .gitignore                         # build/, dist/, __pycache__/, *.log, *.bak, .venv/
@@ -214,6 +225,10 @@ Ayarlar yalnızca `%APPDATA%\SP616EBridge\config.json` dosyasında tutulur. Yazm
     "blackout_on_exit": true,
     "high_priority": true,
     "language": "tr"
+  },
+  "ambient": {
+    "hex_color": "#FFB46B",
+    "brightness": 75
   }
 }
 ```
@@ -241,6 +256,8 @@ Uygulama açılışında ve **JSON & Protokol Düzenleyici** üzerinden yapılan
 | `timing.reconnect_interval` | `float` | `0.5 <= val <= 30.0` | Sıkı CPU döngüsü (busy-wait) önleme |
 | `behavior.language` | `str` | `{"tr", "en"}` | Tanımsız dil paketi hatası önleme |
 | Diğer `behavior.*` | `bool` | Sıkı `isinstance(v, bool)` (`int` reddedilir) | Python'da `True == 1` tip karmaşasını önleme |
+| `ambient.hex_color` *(opsiyonel)* | `str` | Regex `^#[0-9A-Fa-f]{6}$` (varsayılan `"#FFB46B"`) | Geçersiz renk kodu reddi (eski `config.json` ile geriye dönük uyumlu) |
+| `ambient.brightness` *(opsiyonel)* | `int` | `5 <= val <= 100` (varsayılan `75`, `bool` reddedilir) | Geçersiz ambiyans parlaklık sınırlarını engelleme |
 
 * **Bozuk Dosya Kurtarma:** Uygulama açılışında `config.json` bozuksa `config.json.corrupt.bak` olarak yedeklenir, varsayılanlarla temiz bir `config.json` oluşturulur ve Günlük sekmesinde uyarı gösterilir.
 * **Varsayılana Sıfırla:** Düzenleyicideki *"Varsayılana Sıfırla"* butonu kullanıcı onayından sonra fabrika SP616E profilini geri yükler.
@@ -267,15 +284,15 @@ Windows 11 yerel yardımcı araçları estetiği esas alınır. Mor/neon gradyan
 | **Durum: Hata** | `#D13438` | COM port kopuk / Geçersiz JSON |
 | **Tipografi** | `Segoe UI` / `Consolas` | UI metinleri `Segoe UI`, JSON & Log alanı `Consolas` |
 
-### 6.2 Pencere Yerleşimi ve Wireframe (`560 x 640 px`)
+### 6.2 Pencere Yerleşimi ve Wireframe (`620 x 700 px`, min `580 x 650`)
 
 #### Üst Sabit Çubuk + Sekme 1: Köprü & İzleme (Dashboard)
 ```text
-+----------------------------------------------------------------------+
-| SP616E Bridge v1.0.0         [● AKTİF: COM5 @ 115200]    [TR | EN]   |
-+----------------------------------------------------------------------+
-| [ Köprü & İzleme ]   [ Ayarlar & Protokol ]   [ Tanılama Günlüğü ]   |
-+----------------------------------------------------------------------+
++-------------------------------------------------------------------------+
+| SP616E Bridge v1.0.1            [● AKTİF: COM5 @ 115200]     [TR | EN]  |
++-------------------------------------------------------------------------+
+| [ Köprü & İzleme ] [ Sabit & Ambiyans ] [ Ayarlar & Protokol ] [ Günlük]|
++-------------------------------------------------------------------------+
 |                                                                      |
 |  +----------------------------------------------------------------+  |
 |  | Durum: Hyperion verisi aktarılıyor (127.0.0.1:5568 -> COM5)    |  |
@@ -350,9 +367,11 @@ Windows 11 yerel yardımcı araçları estetiği esas alınır. Mor/neon gradyan
 * **Sağ Tık Menüsü (TR/EN dinamik):**
   1. `Pencereyi Göster / Gizle`
   2. `Köprüyü Başlat / Durdur`
-  3. `LED'leri Kapat (Blackout)`
-  4. *(Ayırıcı)*
-  5. `Tamamen Çık`
+  3. `Sabit Işık (Son Renk)`
+  4. `Canlı Akışa Dön`
+  5. `LED'leri Kapat (Blackout)`
+  6. *(Ayırıcı)*
+  7. `Tamamen Çık`
 * **Windows Başlangıç Kaydı (`start_with_windows`):**
   * Yalnızca kullanıcı kutucuğu işaretlediğinde `winreg` ile `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` altına `"SP616EBridge"` değeri yazılır (`"C:\...\SP616EBridge.exe" --minimized`, **çift tırnaklı tam yol**).
   * Sıfır `subprocess` / sıfır PowerShell / sıfır VBScript kullanılır (antivirüs yanlış pozitiflerini ve kabuk enjeksiyonu riskini ortadan kaldırır). Kutucuk kaldırıldığında kayıt anahtarı tamamen silinir.

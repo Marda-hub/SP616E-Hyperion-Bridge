@@ -659,6 +659,12 @@ class BridgeEngine:
                         )
                         self._log_store.info(f"Hardware LED test active: RGB({r},{g},{b}).")
                         self._publish_stats(stats)
+                    except serial.SerialTimeoutException:
+                        stats = replace(
+                            stats,
+                            frames_skipped_busy=stats.frames_skipped_busy + 1,
+                        )
+                        self._publish_stats(stats)
                     except (serial.SerialException, OSError) as exc:
                         handle_serial_disconnect(exc, "serial_write_test")
 
@@ -696,6 +702,12 @@ class BridgeEngine:
                         )
                         self._log_store.info("Manual blackout frame sent.")
                         self._publish_stats(stats)
+                    except serial.SerialTimeoutException:
+                        stats = replace(
+                            stats,
+                            frames_skipped_busy=stats.frames_skipped_busy + 1,
+                        )
+                        self._publish_stats(stats)
                     except (serial.SerialException, OSError) as exc:
                         handle_serial_disconnect(exc, "serial_write_blackout")
 
@@ -728,9 +740,16 @@ class BridgeEngine:
                                     if is_black
                                     else encoder.build_solid_frame(sr, sg, sb)
                                 )
-                                self._write_serial_frame(ser, frame)
-                                last_write_time = self._clock()
-                                leds_off = is_black
+                                try:
+                                    self._write_serial_frame(ser, frame)
+                                    last_write_time = self._clock()
+                                    leds_off = is_black
+                                except serial.SerialTimeoutException:
+                                    stats = replace(
+                                        stats,
+                                        frames_skipped_busy=stats.frames_skipped_busy + 1,
+                                    )
+                                    last_write_time = 0.0
                             stats = replace(
                                 stats,
                                 state=EngineState.IDLE,
@@ -745,6 +764,8 @@ class BridgeEngine:
                             )
                             self._publish_stats(stats)
                         except (serial.SerialException, OSError) as exc:
+                            self._close_serial_safely(ser)
+                            ser = None
                             next_reconnect_at = now + cfg.timing.reconnect_interval
                             err_text = f"{cfg.serial.com_port}: {exc}"
                             self._log_store.warning(
